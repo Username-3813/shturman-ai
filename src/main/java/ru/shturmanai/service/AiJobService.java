@@ -94,10 +94,20 @@ public class AiJobService {
         Pace pace = trip.getPace() == null ? Pace.MODERATE : trip.getPace();
         boolean withChildren = trip.getChildrenCount() > 0;
         int maxWalkingKm = 10;
+        String paceSettings = trip.getPaceSettings();
         if (request != null && request.preferences() != null) {
             GenerateItineraryRequest.PreferencesRequest prefs = request.preferences();
             if (prefs.pace() != null) pace = prefs.pace();
             if (prefs.maxDailyWalkingKm() != null) maxWalkingKm = prefs.maxDailyWalkingKm();
+            if (prefs.paceSettings() != null) {
+                // Настройки индивидуального темпа из формы (0.4)
+                GenerateItineraryRequest.PreferencesRequest.PaceSettings s = prefs.paceSettings();
+                PacePolicy.IndividualSettings individual = new PacePolicy.IndividualSettings(
+                        s.maxPointsPerDay(), s.bufferMinutes(), s.maxTransferMinutes()).clamped();
+                if (!individual.isEmpty()) {
+                    paceSettings = individual.toJson(jsonMapper);
+                }
+            }
         }
 
         RouteGenerationRequest aiRequest = new RouteGenerationRequest(
@@ -106,7 +116,7 @@ public class AiJobService {
                 trip.getBudget(), trip.getPeopleCount(), trip.getAdultsCount(), trip.getChildrenCount(),
                 trip.getCurrency(), trip.getInterests(),
                 new RoutePreferences(pace, withChildren, maxWalkingKm, trip.getTransportPreference(),
-                        PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
+                        PacePolicy.of(pace, paceSettings, jsonMapper)),
                 regenerate, fetchWeather(trip));
 
         AiGenerationJob job = new AiGenerationJob();

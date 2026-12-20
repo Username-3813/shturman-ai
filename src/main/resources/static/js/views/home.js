@@ -86,14 +86,29 @@ export async function render(container) {
                     <p class="mt-1 text-sm text-rose-600" data-error-for="endDate"></p>
                 </div>
                 <div>
-                    <label class="${CLS.label}" for="peopleCount">Сколько человек</label>
-                    <input id="peopleCount" name="peopleCount" type="number" min="1" max="20" class="${CLS.input}" value="${esc(draft.peopleCount || 2)}">
-                    <p class="mt-1 text-sm text-rose-600" data-error-for="peopleCount"></p>
+                    <label class="${CLS.label}" for="adultsCount">Взрослых</label>
+                    <input id="adultsCount" name="adultsCount" type="number" min="1" max="20" class="${CLS.input}" value="${esc(draft.adultsCount || 2)}">
+                    <p class="mt-1 text-sm text-rose-600" data-error-for="adultsCount"></p>
+                </div>
+                <div>
+                    <label class="${CLS.label}" for="childrenCount">Детей (для ставок и темпа)</label>
+                    <input id="childrenCount" name="childrenCount" type="number" min="0" max="20" class="${CLS.input}" value="${esc(draft.childrenCount || 0)}">
+                    <p class="mt-1 text-sm text-rose-600" data-error-for="childrenCount"></p>
                 </div>
                 <div>
                     <label class="${CLS.label}" for="budget">Бюджет на всю группу, ₽</label>
                     <input id="budget" name="budget" type="number" min="0" step="100" class="${CLS.input}" placeholder="25000" value="${esc(draft.budget || '')}">
                     <p class="mt-1 text-sm text-rose-600" data-error-for="budget"></p>
+                </div>
+                <div>
+                    <label class="${CLS.label}" for="pace">Темп поездки (ТЗ 0.4)</label>
+                    <select id="pace" name="pace" class="${CLS.input}">
+                        <option value="SLOW">Спокойный (3–5 мест в день)</option>
+                        <option value="MODERATE" selected>Умеренный (5–7 мест в день)</option>
+                        <option value="INTENSE">Насыщенный (7–10 мест в день)</option>
+                        <option value="INDIVIDUAL">Индивидуальный</option>
+                    </select>
+                    <p class="mt-1 text-sm text-rose-600" data-error-for="pace"></p>
                 </div>
                 <div class="sm:col-span-2">
                     <label class="${CLS.label}" for="title">Название (необязательно)</label>
@@ -263,15 +278,20 @@ export async function render(container) {
     });
 
     function readForm() {
+        const adults = Number(form.adultsCount.value) || 1;
+        const children = Number(form.childrenCount.value) || 0;
         return {
             city: form.city.value.trim(),
             startDate: form.startDate.value,
             endDate: form.endDate.value,
-            peopleCount: form.peopleCount.value,
+            adultsCount: adults,
+            childrenCount: children,
+            peopleCount: adults + children,
+            pace: form.pace ? form.pace.value : null,
             budget: form.budget.value,
             title: form.title.value.trim(),
             interests: [...state.interests],
-            withChildren: state.withChildren
+            withChildren: state.withChildren || children > 0
         };
     }
 
@@ -289,9 +309,13 @@ export async function render(container) {
         if (data.startDate && data.endDate && data.endDate < data.startDate) {
             problems.push({field: 'endDate', message: 'Дата окончания раньше даты начала'});
         }
-        const people = Number(data.peopleCount);
-        if (!Number.isInteger(people) || people < 1 || people > 20) {
-            problems.push({field: 'peopleCount', message: 'От 1 до 20 человек'});
+        const adults = Number(data.adultsCount);
+        if (!Number.isInteger(adults) || adults < 1 || adults > 20) {
+            problems.push({field: 'adultsCount', message: 'От 1 до 20 взрослых'});
+        }
+        const children = Number(data.childrenCount);
+        if (!Number.isInteger(children) || children < 0 || children > 20) {
+            problems.push({field: 'childrenCount', message: 'От 0 до 20 детей'});
         }
         if (data.budget === '' || Number(data.budget) < 0 || Number.isNaN(Number(data.budget))) {
             problems.push({field: 'budget', message: 'Укажи бюджет, не меньше 0'});
@@ -326,7 +350,10 @@ export async function render(container) {
                 startDate: data.startDate,
                 endDate: data.endDate,
                 budget: Number(data.budget),
-                peopleCount: Number(data.peopleCount),
+                peopleCount: data.peopleCount,
+                adultsCount: Number(data.adultsCount),
+                childrenCount: Number(data.childrenCount),
+                pace: data.pace || null,
                 interests: data.interests
             });
             localStorage.setItem('tp.prefs.' + trip.id, JSON.stringify({withChildren: data.withChildren}));

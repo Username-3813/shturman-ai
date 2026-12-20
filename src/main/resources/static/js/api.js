@@ -74,7 +74,7 @@ export async function api(method, path, body, options = {}) {
     const auth = options.auth !== false;
     const canRetry = options.retry !== false;
 
-    const headers = {};
+    const headers = {...(options.headers || {})};
     if (body !== undefined) {
         headers['Content-Type'] = 'application/json';
     }

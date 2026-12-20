@@ -8,13 +8,21 @@ import {renderBudget} from './trip-panels.js';
 import {initPacking} from './trip-packing.js';
 import {initWeatherAdvice} from './weather-advice.js';
 import {initChat} from './chat.js';
+import {renderMembers} from './trip-members.js';
+import {idempotencyKey} from './idempotency.js';
 import {exportPdf, exportIcs} from './export.js';
 import {openShareModal} from './share.js';
 import {createTripMap} from './trip-map.js';
 import {openPlaceSearch} from './places.js';
 
 const EDITABLE = ['DRAFT', 'PLANNING', 'READY', 'ACTIVE'];
-const PACES = {SLOW: 'Неспешный', NORMAL: 'Обычный', FAST: 'Насыщенный'};
+// Четыре режима темпа (ТЗ 0.4, ГТ-050)
+const PACES = {
+    SLOW: 'Спокойный (3–5 основных мест в день)',
+    MODERATE: 'Умеренный (5–7 основных мест в день)',
+    INTENSE: 'Насыщенный (7–10 основных мест в день)',
+    INDIVIDUAL: 'Индивидуальный (задаёшь сам)'
+};
 const JOB_FINAL = ['SUCCEEDED', 'PARTIAL', 'FAILED'];
 let pollToken = 0;
 
@@ -161,6 +169,8 @@ function renderAll(ctx) {
     ctx.map.update(ctx.itinerary.days);
     renderItinerary(ctx.el.days, ctx);
     renderBudget(ctx.el.budget, ctx);
+    renderMembers(ctx.el.members, ctx).catch(() => {
+    });
 }
 
 async function handleError(ctx, err) {
@@ -358,10 +368,24 @@ function openGenerateModal(ctx) {
             ${hasDays ? `<p class="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-800">
                 Текущие дни и точки будут заменены новым маршрутом. Если AI не справится, старый маршрут сохранится.</p>` : ''}
             <div>
-                <label class="${CLS.label}">Темп поездки</label>
-                <select name="pace" class="${CLS.input}">
-                    ${Object.entries(PACES).map(([k, v]) => `<option value="${k}" ${k === 'NORMAL' ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+                <label class="${CLS.label}">Темп поездки (ТЗ 0.4)</label>
+                <select name="pace" id="pace-select" class="${CLS.input}">
+                    ${Object.entries(PACES).map(([k, v]) => `<option value="${k}" ${k === 'MODERATE' ? 'selected' : ''}>${esc(v)}</option>`).join('')}
                 </select>
+            </div>
+            <div id="pace-individual" class="hidden grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-3">
+                <div>
+                    <label class="${CLS.label}">Мест в день (1–14)</label>
+                    <input name="maxPointsPerDay" type="number" min="1" max="14" class="${CLS.input}" value="6">
+                </div>
+                <div>
+                    <label class="${CLS.label}">Пауза, мин (0–60)</label>
+                    <input name="bufferMinutes" type="number" min="0" max="60" class="${CLS.input}" value="10">
+                </div>
+                <div>
+                    <label class="${CLS.label}">Макс. переезд, мин (5–120)</label>
+                    <input name="maxTransferMinutes" type="number" min="5" max="120" class="${CLS.input}" value="45">
+                </div>
             </div>
             <label class="flex items-center gap-2 text-slate-700">
                 <input type="checkbox" name="withChildren" class="h-4 w-4 rounded border-slate-300" ${prefs.withChildren ? 'checked' : ''}>
@@ -372,16 +396,33 @@ function openGenerateModal(ctx) {
         </form>`
     });
     const form = m.root.querySelector('form');
+    const paceSelect = m.root.querySelector('#pace-select');
+    const individualBox = m.root.querySelector('#pace-individual');
+    paceSelect.addEventListener('change', () => {
+        individualBox.classList.toggle('hidden', paceSelect.value !== 'INDIVIDUAL');
+    });
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
         clearFieldErrors(form);
         const button = form.querySelector('button[type="submit"]');
         setBusy(button, true, 'Запускаем...');
         try {
-            const job = await post(`/api/v1/trips/${ctx.id}/itinerary/generate`, {
+            const preferences = {pace: form.pace.value, withChildren: form.withChildren.checked};
+            const body = {
                 regenerate: hasDays,
-                preferences: {pace: form.pace.value, withChildren: form.withChildren.checked}
-            });
+                // Согласие на изменение (ТЗ 0.6, ГТ-039): подтверждаем актуальную версию
+                expectedRouteVersion: hasDays ? ctx.trip.version : null,
+                preferences
+            };
+            if (form.pace.value === 'INDIVIDUAL') {
+                preferences.paceSettings = {
+                    maxPointsPerDay: Number(form.maxPointsPerDay.value) || 6,
+                    bufferMinutes: Number(form.bufferMinutes.value) || 0,
+                    maxTransferMinutes: Number(form.maxTransferMinutes.value) || 45
+                };
+            }
+            const job = await post(`/api/v1/trips/${ctx.id}/itinerary/generate`, body,
+                {headers: {'Idempotency-Key': idempotencyKey()}});
             m.close();
             setBusy(button, false);
             const polling = pollJob(ctx, job.jobId);
@@ -440,6 +481,7 @@ export async function render(container, params) {
             </div>
             <aside class="space-y-6">
                 <div id="budget"></div>
+                <div id="members"></div>
                 <div id="weather-advice-slot"></div>
                 <div id="packing-slot"></div>
             </aside>
@@ -451,7 +493,8 @@ export async function render(container, params) {
         gen: container.querySelector('#gen'),
         map: container.querySelector('#map'),
         days: container.querySelector('#days'),
-        budget: container.querySelector('#budget')
+        budget: container.querySelector('#budget'),
+        members: container.querySelector('#members')
     };
     ctx.map = createTripMap(ctx.el.map, ctx.trip);
     ctx.refresh = async () => {

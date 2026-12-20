@@ -31,9 +31,16 @@ import org.springframework.web.bind.annotation.PatchMapping;
 public class TripController {
 
     private final TripService tripService;
+    private final ru.shturmanai.service.TripAccessService tripAccessService;
 
-    public TripController(TripService tripService) {
+    public TripController(TripService tripService,
+                          ru.shturmanai.service.TripAccessService tripAccessService) {
         this.tripService = tripService;
+        this.tripAccessService = tripAccessService;
+    }
+
+    private TripResponse withRole(Long userId, ru.shturmanai.entity.Trip trip) {
+        return TripResponse.from(trip, tripAccessService.roleOf(trip.getId(), userId));
     }
 
     @PostMapping
@@ -81,7 +88,7 @@ public class TripController {
     public ResponseEntity<TripResponse> get(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
             @PathVariable Long tripId) {
-        return ResponseEntity.ok(TripResponse.from(tripService.getOwned(authUser.id(), tripId)));
+        return ResponseEntity.ok(withRole(authUser.id(), tripService.getOwned(authUser.id(), tripId)));
     }
 
     @PatchMapping("/{tripId}")
@@ -101,7 +108,7 @@ public class TripController {
                 @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
                 @PathVariable Long tripId,
                 @Valid @RequestBody UpdateTripRequest request) {
-        return ResponseEntity.ok(TripResponse.from(tripService.update(authUser.id(), tripId, request)));
+        return ResponseEntity.ok(withRole(authUser.id(), tripService.update(authUser.id(), tripId, request)));
         }
 
         @PostMapping("/{tripId}/archive")

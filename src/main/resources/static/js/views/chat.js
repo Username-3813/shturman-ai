@@ -1,4 +1,5 @@
 import {ApiError, get, post} from '../api.js';
+import {idempotencyKey} from './idempotency.js';
 import {CLS, esc, formatMoney, toast} from '../ui.js';
 
 const PROMPTS = [
@@ -43,6 +44,25 @@ function metaBlock(meta) {
     if (meta.rejectedChanges) {
         parts.push('<div class="mt-2 text-xs text-amber-700">Часть изменений AI отклонена проверкой.</div>');
     }
+    // Предложение изменения (ТЗ 5.0, 0.6): применяется только с согласия владельца
+    if (meta.proposal) {
+        const status = String(meta.proposal.status || 'PENDING');
+        const applied = String(meta.proposal.status || '') === 'APPLIED';
+        const rejected = status === 'REJECTED';
+        parts.push(`
+        <div class="mt-2 rounded-xl bg-white/60 p-2 text-xs">
+            <div class="font-medium ${applied ? 'text-emerald-700' : rejected ? 'text-slate-500' : 'text-brand-700'}">
+                <i class="fa-solid ${applied ? 'fa-check' : rejected ? 'fa-ban' : 'fa-lightbulb'} mr-1"></i>
+                Предложение ИИ: правок ${esc(String(meta.proposal.changesCount || meta.changes ? (meta.changes || []).length : meta.proposal.changesCount || 0))}
+                ${applied ? '· применено' : rejected ? '· отклонено' : '· ждёт согласия'}
+            </div>
+            ${status === 'PENDING' && ctx.trip && ctx.trip.myRole === 'OWNER'
+            ? `<div class="mt-2 flex gap-2">
+                    <button data-apply-proposal="${esc(String(message.id))}" class="rounded-lg bg-brand-600 px-3 py-1.5 text-white hover:bg-brand-700">Применить</button>
+                    <button data-reject-proposal="${esc(String(message.id))}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-slate-600 hover:bg-slate-50">Отклонить</button>
+                </div>` : ''}
+        </div>`);
+    }
     return parts.join('');
 }
 
@@ -84,6 +104,35 @@ export function initChat(container, ctx) {
     const fab = root.querySelector('#chat-fab');
     const panel = root.querySelector('#chat-panel');
     const list = root.querySelector('#chat-list');
+
+    // Применение и отклонение предложений ИИ (ТЗ 0.6, КА-033): только владелец
+    list.addEventListener('click', async (event) => {
+        const applyBtn = event.target.closest('[data-apply-proposal]');
+        const rejectBtn = event.target.closest('[data-reject-proposal]');
+        if (!applyBtn && !rejectBtn) return;
+        const messageId = Number((applyBtn || rejectBtn).dataset.applyProposal
+            || (applyBtn || rejectBtn).dataset.rejectProposal);
+        try {
+            if (applyBtn) {
+                const version = ctx.trip ? ctx.trip.version : null;
+                const confirmed = version !== null
+                    ? prompt('Подтверди применение. Ожидаемая версия маршрута:', String(version))
+                    : null;
+                if (confirmed === null && version !== null) return;
+                await post(`/api/v1/trips/${ctx.id}/chat/messages/proposals/${messageId}/apply`,
+                    {expectedRouteVersion: version === null ? null : Number(confirmed)});
+                toast('Изменение применено, маршрут пересчитан', 'success');
+            } else {
+                await post(`/api/v1/trips/${ctx.id}/chat/messages/proposals/${messageId}/reject`, {});
+                toast('Предложение отклонено, маршрут не менялся', 'info');
+            }
+            await ctx.refresh();
+            await loadHistory();
+        } catch (err) {
+            if (err instanceof ApiError) toast(err.message, 'error');
+            else throw err;
+        }
+    });
     const form = root.querySelector('#chat-form');
     const text = root.querySelector('#chat-text');
     const daySelect = root.querySelector('#chat-day');
@@ -169,17 +218,16 @@ export function initChat(container, ctx) {
             if (daySelect.value) {
                 body.dayPlanId = Number(daySelect.value);
             }
-            const result = await post(`/api/v1/trips/${ctx.id}/chat/messages`, body);
+            const result = await post(`/api/v1/trips/${ctx.id}/chat/messages`, body,
+                {headers: {'Idempotency-Key': idempotencyKey()}});
             messages = messages.filter((m) => !m.temp);
             messages.push(result.userMessage, result.aiMessage);
-            const meta = result.aiMessage.metadata;
-            const changed = meta && Array.isArray(meta.changedPointIds) && meta.changedPointIds.length > 0;
             sending = false;
             renderMessages();
-            if (changed) {
-                await ctx.refresh();
-                renderDays();
-                toast('Маршрут обновлен по твоей просьбе', 'success');
+            // ТЗ 0.6: изменения ИИ — предложение. Применение отдельным действием
+            const meta = result.aiMessage.metadata;
+            if (meta && meta.proposal && meta.proposal.status === 'PENDING') {
+                toast('Ассистент подготовил изменение. Проверь и подтверди', 'info');
             }
         } catch (err) {
             if (!(err instanceof ApiError)) {

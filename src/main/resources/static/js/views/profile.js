@@ -5,6 +5,7 @@ import {logout} from './auth.js';
 export async function render(container) {
     container.innerHTML = `<section class="mx-auto max-w-2xl px-4 py-10">${spinner('Загружаем профиль...')}</section>`;
     const user = await get('/api/v1/users/me');
+    renderLimits();
 
     container.innerHTML = `
     <section class="fade-in mx-auto max-w-2xl px-4 py-10 space-y-6">
@@ -26,6 +27,11 @@ export async function render(container) {
                 </div>
                 <button type="submit" class="${CLS.btn} ${CLS.primary}">Сохранить имя</button>
             </form>
+        </div>
+
+        <div class="${CLS.card} p-6 sm:p-8" id="limits-card">
+            <h2 class="mb-4 text-lg font-semibold"><i class="fa-solid fa-gauge-high text-brand-600"></i> Мои лимиты (ТЗ 0.9)</h2>
+            <div id="limits-body" class="space-y-3 text-sm text-slate-600">${spinner('Загружаем лимиты...')}</div>
         </div>
 
         <div class="${CLS.card} p-6 sm:p-8">
@@ -114,4 +120,38 @@ export async function render(container) {
         toast('Ты вышел из аккаунта', 'info');
         location.hash = '#/login';
     });
+}
+
+/** Раздел «Мои лимиты» (ТЗ 5.0, 0.9): остатки дня, месяца, резерва и время сброса. */
+async function renderLimits() {
+    const body = document.getElementById('limits-body');
+    if (!body) return;
+    try {
+        const limits = await get('/api/v1/limits');
+        const rows = (limits.quotas || []).map((q) => {
+            const dayText = q.limitDay > 0
+                ? `${q.usedDay} из ${q.limitDay} за сутки`
+                : 'без суточного лимита';
+            const monthText = q.limitMonth ? ` · ${q.usedMonth}/${q.limitMonth} за месяц` : '';
+            const reserve = q.reserveRemaining > 0
+                ? ` · резерв: ${q.reserveRemaining}`
+                : '';
+            const share = q.limitDay > 0 ? Math.round((q.usedDay / q.limitDay) * 100) : 0;
+            const bar = share >= 100 ? 'bg-rose-500' : share >= 80 ? 'bg-amber-400' : 'bg-emerald-500';
+            return `
+            <div>
+                <div class="flex items-center justify-between">
+                    <span class="font-medium text-slate-700">${esc(q.label)}</span>
+                    <span class="text-xs text-slate-500">${esc(dayText)}${esc(monthText)}${esc(reserve)}</span>
+                </div>
+                <div class="mt-1 h-1.5 rounded-full bg-slate-100"><div class="h-1.5 rounded-full ${bar}" style="width: ${Math.min(100, share)}%"></div></div>
+            </div>`;
+        }).join('');
+        body.innerHTML = `
+            ${limits.travelReserveActive ? '<p class="rounded-lg bg-emerald-50 px-3 py-2 text-emerald-700"><i class="fa-solid fa-suitcase-rolling mr-1"></i>Резерв путешественника активен: идёт активная поездка</p>' : ''}
+            ${rows}
+            <p class="text-xs text-slate-400">Суточные квоты сбрасываются в 00:00 UTC. Местное время сброса: ${esc(limits.resetAtLocal || '')}</p>`;
+    } catch (e) {
+        body.innerHTML = '<p class="text-slate-400">Лимиты недоступны</p>';
+    }
 }

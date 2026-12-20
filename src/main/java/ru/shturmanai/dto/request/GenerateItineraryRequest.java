@@ -31,7 +31,24 @@ public record GenerateItineraryRequest(
             @Schema(description = "Максимум пешком за день, км, от 1 до 50. По умолчанию 10", example = "10")
             @Min(value = 1, message = "должен быть не меньше 1")
             @Max(value = 50, message = "должен быть не больше 50")
-            Integer maxDailyWalkingKm
+            Integer maxDailyWalkingKm,
+
+            @Schema(description = "Настройки индивидуального темпа (0.4): maxPointsPerDay 1–14, bufferMinutes 0–60, maxTransferMinutes 5–120")
+            PaceSettings paceSettings
     ) {
+
+        @Schema(description = "Настройки индивидуального темпа (ТЗ 0.4)")
+        public record PaceSettings(
+                @Min(value = 1, message = "должно быть не меньше 1")
+                @Max(value = 14, message = "должно быть не больше 14")
+                Integer maxPointsPerDay,
+                @Min(value = 0, message = "должно быть не меньше 0")
+                @Max(value = 60, message = "должно быть не больше 60")
+                Integer bufferMinutes,
+                @Min(value = 5, message = "должно быть не меньше 5")
+                @Max(value = 120, message = "должно быть не больше 120")
+                Integer maxTransferMinutes
+        ) {
+        }
     }
 }
