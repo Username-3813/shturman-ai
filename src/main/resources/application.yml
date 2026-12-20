@@ -13,10 +13,10 @@ spring:
       enabled: ALWAYS
 
   datasource:
-    url: jdbc:mariadb://${DB_HOST}:${DB_PORT}/${DB_NAME}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
-    driver-class-name: org.mariadb.jdbc.Driver
+    driver-class-name: org.postgresql.Driver
 
   jpa:
     open-in-view: false
@@ -57,6 +57,39 @@ app:
     connect-timeout-seconds: 5
     read-timeout-seconds: 8
 
+  # Раздельные квоты пользователей (ТЗ 5.0, раздел 0.9 и НФТ-046). Сутки UTC.
+  # Значения можно переопределить в БД через OPS-панель (app_settings) без пересборки.
+  quotas:
+    full-generation-per-day: 2
+    partial-rebuild-per-day: 5
+    partial-rebuild-per-month: 20
+    ai-chat-per-day: 20
+    ai-chat-per-month: 150
+    group-chat-per-day: 50
+    place-search-per-minute: 10
+    place-search-per-day: 100
+    packing-per-day: 3
+    weather-advice-per-day: 3
+    pdf-export-per-day: 10
+    publication-per-month: 5
+    # Резерв путешественника: в даты активной поездки сверх основной квоты (ТЗ 0.9)
+    reserve-chat-per-day: 10
+    reserve-rebuild-per-day: 2
+
+  # Генерация маршрута (НФТ-059: два исполнителя, до 20 ожидающих)
+  generation:
+    max-concurrent: 2
+    max-waiting: 20
+    server-rules-fallback: true
+
+  # OPS-контур (НФТ-007): отдельная роль, allowlist IP, обязательный TOTP
+  ops:
+    ip-allowlist: ${OPS_IP_ALLOWLIST:127.0.0.1/32,0:0:0:0:0:0:0:1}
+    totp-required: true
+
+  # Местное время сброса суточных квот для показа в интерфейсе
+  default-timezone: ${APP_DEFAULT_TIMEZONE:Europe/Moscow}
+
   jwt:
     secret: ${JWT_SECRET}
     access-token-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES}
@@ -88,4 +121,4 @@ app:
   rate-limit:
     login-per-minute: 5
     register-per-minute: 3
-    places-per-minute: 30
+    # Поиск мест: 10 за минуту на аккаунт (НФТ-046). Значение 30 заменено

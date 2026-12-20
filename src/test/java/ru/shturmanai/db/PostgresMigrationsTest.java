@@ -1,0 +1,131 @@
+package ru.shturmanai.db;
+
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Интеграционная проверка миграций Flyway на настоящем PostgreSQL (НФТ-032, этап 1 ТЗ 5.0).
+ * Все миграции V1…V15 должны накатываться с нуля, повторный запуск идемпотентен,
+ * схема содержит ожидаемые таблицы и ограничения.
+ */
+class PostgresMigrationsTest {
+
+    private static EmbeddedPostgres postgres;
+
+    @BeforeAll
+    static void startDatabase() throws Exception {
+        postgres = EmbeddedPostgres.builder().start();
+    }
+
+    @AfterAll
+    static void stopDatabase() throws Exception {
+        if (postgres != null) {
+            postgres.close();
+        }
+    }
+
+    private Flyway flyway(String schema) {
+        return Flyway.configure()
+                .dataSource(postgres.getPostgresDatabase())
+                .schemas(schema)
+                .createSchemas(true)
+                .locations("classpath:db/migration")
+                .load();
+    }
+
+    @Test
+    void allMigrationsApplyOnFreshDatabase() {
+        Flyway flyway = flyway("m_test_fresh");
+        var result = flyway.migrate();
+        assertEquals(15, result.migrationsExecuted,
+                "Все 15 миграций должны примениться на чистой базе (V1…V15)");
+
+        // Повторный запуск ничего не применяет (идемпотентность применения)
+        var rerun = flyway.migrate();
+        assertEquals(0, rerun.migrationsExecuted,
+                "Повторный запуск миграций не должен ничего менять");
+    }
+
+    @Test
+    void schemaContainsExpectedTablesAndConstraints() throws Exception {
+        flyway("m_test_tables").migrate();
+        Set<String> tables = tables();
+        for (String expected : new String[]{
+                "users", "refresh_tokens", "trips", "day_plans", "route_points",
+                "budget_snapshots", "chat_messages", "ai_generation_jobs", "shared_links",
+                "export_files", "day_weather", "packing_items", "weather_advices",
+                "trip_members", "invitations", "expenses", "usage_counters",
+                "idempotency_records", "app_settings", "app_settings_history",
+                "service_switches", "audit_events"}) {
+            assertTrue(tables.contains(expected), "Отсутствует таблица " + expected);
+        }
+    }
+
+    @Test
+    void tripPaceAndBudgetConstraintsWork() throws Exception {
+        flyway("m_test_constraints").migrate();
+        try (Connection c = postgres.getPostgresDatabase().getConnection();
+             Statement st = c.createStatement()) {
+            st.execute("SET search_path TO m_test_constraints");
+            st.execute("INSERT INTO users (email, password_hash, full_name, created_at, updated_at) " +
+                    "VALUES ('a@b.ru', 'x', 'A', NOW(), NOW())");
+            st.execute("INSERT INTO trips (owner_id, title, city, city_latitude, city_longitude, city_timezone, " +
+                    "start_date, end_date, budget, people_count, status, created_at, updated_at, version) " +
+                    "VALUES (1, 'Тест', 'Казань', 55.79, 49.10, 'Europe/Moscow', '2027-05-10', '2027-05-12', " +
+                    "1000, 2, 'DRAFT', NOW(), NOW(), 0)");
+
+            // pace = MODERATE по умолчанию, currency = RUB
+            try (ResultSet rs = st.executeQuery("SELECT pace, currency, adults_count, children_count FROM trips WHERE id = 1")) {
+                assertTrue(rs.next());
+                assertEquals("MODERATE", rs.getString("pace"));
+                assertEquals("RUB", rs.getString("currency"));
+                assertEquals(1, rs.getInt("adults_count"));
+                assertEquals(0, rs.getInt("children_count"));
+            }
+
+            // Недопустимый темп отклоняется ограничением
+            try {
+                st.execute("UPDATE trips SET pace = 'ULTRA' WHERE id = 1");
+                throw new AssertionError("CHECK chk_trips_pace должен отклонить недопустимый темп");
+            } catch (Exception expected) {
+                // ожидаемое поведение
+            }
+
+            // Счётчик квот: вставка дубликата ключа отклоняется
+            st.execute("INSERT INTO usage_counters (scope, subject_id, period_type, period_start, metric, value, updated_at) " +
+                    "VALUES ('USER', 1, 'DAY', '2027-01-10', 'FULL_GENERATION', 1, NOW())");
+            try {
+                st.execute("INSERT INTO usage_counters (scope, subject_id, period_type, period_start, metric, value, updated_at) " +
+                        "VALUES ('USER', 1, 'DAY', '2027-01-10', 'FULL_GENERATION', 1, NOW())");
+                throw new AssertionError("Первичный ключ usage_counters должен отклонить дубликат");
+            } catch (Exception expected) {
+                // ожидаемое поведение
+            }
+        }
+    }
+
+    private Set<String> tables() throws Exception {
+        Set<String> names = new LinkedHashSet<>();
+        try (Connection c = postgres.getPostgresDatabase().getConnection();
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT table_name FROM information_schema.tables WHERE table_schema = 'm_test_tables'")) {
+            while (rs.next()) {
+                names.add(rs.getString(1));
+            }
+        }
+        return names;
+    }
+}

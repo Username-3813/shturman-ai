@@ -1,33 +1,37 @@
-# docker-compose.yml — Штурман AI: MariaDB + Spring Boot app
+# docker-compose.yml — Штурман AI: PostgreSQL 17 + Spring Boot app
+#
+# Основная СУБД проекта — PostgreSQL (ТЗ 5.0, раздел 11.3, гейт G-07).
 #
 # Запуск:
-#   1. Заполни .env (скопируй .env.example и вписать ключи)
+#   1. Заполни .env (скопируй .env.example и впиши ключи)
 #   2. docker compose up --build -d
 #   3. http://localhost:8080  •  http://localhost:8080/swagger-ui.html
 #
 # Логи / остановка:
 #   docker compose logs -f app
 #   docker compose down                 # без удаления данных
-#   docker compose down -v              # с удалением тома MariaDB (СБРОС ДАННЫХ)
+#   docker compose down -v              # с удалением тома PostgreSQL (СБРОС ДАННЫХ)
 
 services:
-  mariadb:
-    image: mariadb:11
-    container_name: shturman-mariadb
+  postgres:
+    image: postgres:17-alpine
+    container_name: shturman-postgres
     restart: unless-stopped
     environment:
-      MARIADB_ROOT_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required in .env}
-      MARIADB_DATABASE: ${DB_NAME:-shturman_ai}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required in .env}
+      POSTGRES_DB: ${DB_NAME:-shturman_ai}
+      # кодировка и локаль — как требует ТЗ (раздел 22.1: сверка кодировок при переносе)
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
     ports:
-      - "3306:3306"
+      - "5432:5432"
     volumes:
-      - mariadb_data:/var/lib/mysql
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${DB_NAME:-shturman_ai}"]
       interval: 5s
       timeout: 5s
       retries: 12
-      start_period: 20s
+      start_period: 10s
 
   app:
     build:
@@ -36,14 +40,14 @@ services:
     container_name: shturman-app
     restart: unless-stopped
     depends_on:
-      mariadb:
+      postgres:
         condition: service_healthy
     env_file:
       - .env
     environment:
-      # переопределяем .env: внутри compose-сети обращаемся к сервису `mariadb`
-      DB_HOST: mariadb
-      DB_PORT: 3306
+      # переопределяем .env: внутри compose-сети обращаемся к сервису `postgres`
+      DB_HOST: postgres
+      DB_PORT: 5432
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
       # экспорт PDF — расшаренный volume, чтобы файлы переживали перезапуск контейнера
       EXPORT_DIR: /app/exports
@@ -53,5 +57,5 @@ services:
       - exports_data:/app/exports
 
 volumes:
-  mariadb_data:
+  postgres_data:
   exports_data:
