@@ -1,0 +1,21 @@
+# Профиль продакшена: тихое логирование, короткие TTL токенов
+logging:
+  level:
+    root: info
+    org.hibernate.SQL: warn
+    org.hibernate.type.descriptor.sql: warn
+    ru.shturmanai: info
+    ru.shturmanai.exception.GlobalExceptionHandler: warn
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{40} - %msg%n"
+
+app:
+  jwt:
+    access-token-ttl-minutes: 30
+    refresh-token-ttl-days: 30
+
+spring:
+  jpa:
+    properties:
+      hibernate:
+        format_sql: false

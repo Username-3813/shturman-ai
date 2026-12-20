@@ -1,0 +1,30 @@
+# Исключаем из build-context (ускоряет сборку + не пускает секреты в образ)
+target/
+.git/
+.github/
+.kilo/
+.mvn/wrapper/maven-wrapper.jar
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+.classpath
+.project
+.settings/
+.springBeans
+*.log
+logs/
+exports/
+*.tmp
+
+# ВАЖНО: .env НИКОГДА не должен попадать в образ — секреты передаются только
+# через docker-compose env_file: в рантайме
+.env
+.env.local
+.env.*.local
+
+# Готовый Dockerfile не нужен внутри образа
+Dockerfile
+docker-compose.yml
+.dockerignore

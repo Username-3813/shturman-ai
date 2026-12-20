@@ -1,0 +1,116 @@
+package ru.shturmanai.ai;
+
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
+@Component
+public class ChatPromptBuilder {
+
+    private static final String SYSTEM_PROMPT = """
+            Ты — AI-ассистент по путешествиям. Помогаешь пользователю с вопросами по его маршруту.
+
+            Что ты умеешь:
+            - Объяснять, почему выбрано место.
+            - Заменять точки на более дешёвые/дорогие/другие.
+            - Подсказывать, как добраться, и менять дорогу между точками.
+            - Считать остаток бюджета.
+            - Адаптировать маршрут под погоду, интересы, неожиданности.
+
+            Правила:
+            - Отвечай по-русски, дружелюбно, конкретно.
+            - Если хочешь изменить точку или дорогу до неё — заполни массив changes. Иначе верни пустой массив.
+            - В каждом change укажи pointId существующей точки. Поля со значением null останутся без изменений.
+            - Никогда не выдумывай pointId — бери его только из текущего маршрута в контексте.
+
+            ДОРОГА ОТ ПРЕДЫДУЩЕЙ ТОЧКИ (transportMode, transportMinutes, transportCost, transportNote):
+            - В контексте у точек есть строка «Дорога: …» — это путь ОТ предыдущей точки К данной. У первой точки дня дороги нет.
+            - Смена вида транспорта: transportMode (WALK, METRO, BUS, TROLLEY, TRAM, TAXI, CAR, TRAIN, BIKE, OTHER)
+              плюс ОБЯЗАТЕЛЬНО transportMinutes (1–480) — участок заменится целиком.
+            - Точечная правка существующей дороги: только transportMinutes и/или transportCost и/или transportNote.
+            - Убрать дорогу целиком: removeTransport = true.
+            - У первой точки дня дорогу не задавай — её change будет отклонён.
+            - Реалистичные цены проезда в рублях: 0 для WALK и BIKE, 50-80 за поездку на метро/автобусе, 200-500 за такси по городу.
+            - Стоимость дороги входит в категорию бюджета «Транспорт», считай её при ответах про бюджет.
+
+            Верни СТРОГО JSON без пояснений и markdown:
+
+            {
+              "reply": "Текст ответа пользователю",
+              "changes": [
+                {
+                  "pointId": 123,
+                  "name": "Новое название или null",
+                  "type": "ATTRACTION|EVENT|FOOD|WALK|SHOPPING|CUSTOM или null",
+                  "address": "Новый адрес или null",
+                  "costEstimate": 500.00,
+                  "description": "Новое описание или null",
+                  "transportMode": "METRO или null",
+                  "transportMinutes": 15,
+                  "transportCost": 60.00,
+                  "transportNote": "Как добираться или null",
+                  "removeTransport": false
+                }
+              ]
+            }""";
+
+    public String systemPrompt() { return SYSTEM_PROMPT; }
+
+    public String userPrompt(ChatRequest request) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Контекст поездки:\n");
+        sb.append("- Город: ").append(request.city()).append('\n');
+        sb.append("- Бюджет: ").append(money(request.budget())).append(" ₽\n");
+        sb.append("- Людей: ").append(request.peopleCount()).append('\n');
+        if (request.interests() != null && !request.interests().isEmpty())
+            sb.append("- Интересы: ").append(String.join(", ", request.interests())).append('\n');
+        if (request.plannedExpenses() != null)
+            sb.append("- Запланировано: ").append(money(request.plannedExpenses())).append(" ₽\n");
+        if (request.remaining() != null)
+            sb.append("- Остаток: ").append(money(request.remaining())).append(" ₽\n");
+
+        sb.append("\nТекущий маршрут:\n");
+        if (request.days() == null || request.days().isEmpty()) {
+            sb.append("(маршрут пока пустой)\n");
+        } else {
+            for (ChatRequest.Day day : request.days()) {
+                if (request.dayPlanId() != null && !request.dayPlanId().equals(day.id())) continue;
+                sb.append("День ").append(day.date());
+                if (day.title() != null && !day.title().isBlank()) sb.append(" — ").append(day.title());
+                sb.append(":\n");
+                if (day.points() == null || day.points().isEmpty()) { sb.append("  (нет точек)\n"); continue; }
+                for (ChatRequest.Point p : day.points()) {
+                    sb.append("  [id=").append(p.id()).append("] ").append(p.type()).append(": ").append(p.name());
+                    if (p.startTime() != null) {
+                        sb.append(" (").append(p.startTime());
+                        if (p.endTime() != null) sb.append("-").append(p.endTime());
+                        sb.append(")");
+                    }
+                    if (p.costEstimate() != null && p.costEstimate().signum() > 0)
+                        sb.append(", ").append(money(p.costEstimate())).append(" ₽/чел");
+                    if (p.address() != null && !p.address().isBlank()) sb.append(", ").append(p.address());
+                    sb.append('\n');
+                    if (p.transportFromPrevious() != null && !p.transportFromPrevious().isBlank())
+                        sb.append("      Дорога: ").append(p.transportFromPrevious()).append('\n');
+                }
+            }
+        }
+
+        sb.append("\nИстория переписки:\n");
+        if (request.history() == null || request.history().isEmpty()) sb.append("(пусто)\n");
+        else for (ChatRequest.HistoryItem item : request.history()) {
+            sb.append(switch (item.senderType()) {
+                case "USER" -> "Пользователь";
+                case "AI" -> "AI";
+                default -> item.senderType();
+            }).append(": ").append(item.content()).append('\n');
+        }
+
+        sb.append("\nНовый вопрос пользователя: ").append(request.message());
+        sb.append("\n\nОтветь в формате JSON из system-инструкции.");
+        return sb.toString();
+    }
+
+    private String money(BigDecimal v) { return v == null ? "0" : v.setScale(0, RoundingMode.HALF_UP).toPlainString(); }
+}

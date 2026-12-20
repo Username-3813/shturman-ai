@@ -1,0 +1,187 @@
+package ru.shturmanai.integration.weather;
+
+import ru.shturmanai.exception.ExternalServiceException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Клиент бесплатного сервиса погоды Open-Meteo (https://open-meteo.com).
+ * Не требует ключа API и регистрации; прогноз до 16 дней вперёд для некоммерческого использования.
+ * Использует стандартные WMO-коды погоды (weather_code) — они же хранятся в таблице day_weather.
+ */
+@Component
+public class OpenMeteoWeatherClient implements WeatherClient {
+
+    private static final Logger log = LoggerFactory.getLogger(OpenMeteoWeatherClient.class);
+    private static final String BASE_URL = "https://api.open-meteo.com";
+    private static final int MAX_FORECAST_DAYS = 16;
+
+    private static final Map<Integer, String> WMO_DESCRIPTIONS = Map.ofEntries(
+            Map.entry(0, "Ясно"),
+            Map.entry(1, "Преимущественно ясно"),
+            Map.entry(2, "Переменная облачность"),
+            Map.entry(3, "Облачно"),
+            Map.entry(45, "Туман"),
+            Map.entry(48, "Изморозь"),
+            Map.entry(51, "Лёгкая морось"),
+            Map.entry(53, "Морось"),
+            Map.entry(55, "Сильная морось"),
+            Map.entry(56, "Лёгкая ледяная морось"),
+            Map.entry(57, "Сильная ледяная морось"),
+            Map.entry(61, "Небольшой дождь"),
+            Map.entry(63, "Дождь"),
+            Map.entry(65, "Сильный дождь"),
+            Map.entry(66, "Лёгкий ледяной дождь"),
+            Map.entry(67, "Сильный ледяной дождь"),
+            Map.entry(71, "Небольшой снег"),
+            Map.entry(73, "Снег"),
+            Map.entry(75, "Сильный снегопад"),
+            Map.entry(77, "Снежные зёрна"),
+            Map.entry(80, "Небольшой ливень"),
+            Map.entry(81, "Ливень"),
+            Map.entry(82, "Сильный ливень"),
+            Map.entry(85, "Небольшой снегопад"),
+            Map.entry(86, "Сильный снегопад"),
+            Map.entry(95, "Гроза"),
+            Map.entry(96, "Гроза с градом"),
+            Map.entry(99, "Сильная гроза с градом")
+    );
+
+    private final RestClient restClient;
+    private final JsonMapper jsonMapper;
+
+    public OpenMeteoWeatherClient(JsonMapper jsonMapper,
+                                  @Value("${app.weather.connect-timeout-seconds:3}") int connectTimeout,
+                                  @Value("${app.weather.read-timeout-seconds:5}") int readTimeout) {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(connectTimeout));
+        factory.setReadTimeout(Duration.ofSeconds(readTimeout));
+        this.restClient = RestClient.builder().baseUrl(BASE_URL).requestFactory(factory).build();
+        this.jsonMapper = jsonMapper;
+        log.info("OpenMeteoWeatherClient инициализирован (без API-ключа)");
+    }
+
+    @Override
+    public WeatherForecast getForecast(BigDecimal latitude, BigDecimal longitude,
+                                        LocalDate startDate, LocalDate endDate) {
+        if (startDate == null || endDate == null || endDate.isBefore(startDate)) return null;
+        LocalDate today = LocalDate.now();
+        if (endDate.isBefore(today)) return null;
+
+        LocalDate lastAvailable = today.plusDays(MAX_FORECAST_DAYS - 1);
+        if (startDate.isAfter(lastAvailable)) {
+            log.debug("Open-Meteo: дата начала {} дальше {} дней", startDate, MAX_FORECAST_DAYS);
+            return null;
+        }
+
+        LocalDate effectiveStart = startDate.isBefore(today) ? today : startDate;
+        LocalDate effectiveEnd = endDate.isAfter(lastAvailable) ? lastAvailable : endDate;
+
+        String body = request(latitude, longitude, effectiveStart, effectiveEnd);
+        return parse(body, effectiveStart, effectiveEnd);
+    }
+
+    private String request(BigDecimal lat, BigDecimal lon, LocalDate start, LocalDate end) {
+        log.info("Open-Meteo: lat={}, lon={}, {} .. {}", lat, lon, start, end);
+        try {
+            return restClient.get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/v1/forecast")
+                            .queryParam("latitude", lat.setScale(4, RoundingMode.HALF_UP))
+                            .queryParam("longitude", lon.setScale(4, RoundingMode.HALF_UP))
+                            .queryParam("daily", "temperature_2m_max,temperature_2m_min,precipitation_sum,"
+                                    + "precipitation_probability_max,wind_speed_10m_max,weather_code")
+                            .queryParam("timezone", "auto")
+                            .queryParam("start_date", start.toString())
+                            .queryParam("end_date", end.toString())
+                            .build())
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            log.error("Open-Meteo вернул HTTP {}: {}", e.getStatusCode().value(), e.getResponseBodyAsString());
+            throw new ExternalServiceException("Сервис погоды временно недоступен");
+        } catch (RestClientException e) {
+            log.error("Open-Meteo недоступен: {}", e.getClass().getSimpleName());
+            throw new ExternalServiceException("Сервис погоды временно недоступен");
+        }
+    }
+
+    WeatherForecast parse(String body, LocalDate startDate, LocalDate endDate) {
+        JsonNode root;
+        try {
+            root = jsonMapper.readTree(body);
+        } catch (JacksonException e) {
+            throw new ExternalServiceException("Сервис погоды вернул неожиданный ответ");
+        }
+
+        if (root.path("error").asBoolean(false)) {
+            log.error("Open-Meteo вернул ошибку: {}", root.path("reason").asString(""));
+            throw new ExternalServiceException("Сервис погоды временно недоступен");
+        }
+
+        JsonNode daily = root.path("daily");
+        JsonNode times = daily.path("time");
+        if (!times.isArray() || times.isEmpty()) {
+            return new WeatherForecast("Open-Meteo", startDate, endDate, List.of());
+        }
+
+        JsonNode tempMin = daily.path("temperature_2m_min");
+        JsonNode tempMax = daily.path("temperature_2m_max");
+        JsonNode precipSum = daily.path("precipitation_sum");
+        JsonNode precipProb = daily.path("precipitation_probability_max");
+        JsonNode windMax = daily.path("wind_speed_10m_max");
+        JsonNode codes = daily.path("weather_code");
+
+        List<WeatherForecast.DayForecast> days = new ArrayList<>();
+        for (int i = 0; i < times.size(); i++) {
+            LocalDate date = LocalDate.parse(times.path(i).asString());
+            if (date.isBefore(startDate) || date.isAfter(endDate)) continue;
+            Integer code = readInt(codes, i);
+            days.add(new WeatherForecast.DayForecast(
+                    date,
+                    readDecimal(tempMin, i),
+                    readDecimal(tempMax, i),
+                    readDecimal(precipSum, i),
+                    readInt(precipProb, i),
+                    readDecimal(windMax, i),
+                    code,
+                    describe(code)
+            ));
+        }
+        return new WeatherForecast("Open-Meteo", startDate, endDate, days);
+    }
+
+    private String describe(Integer code) {
+        if (code == null) return "Погода неизвестна";
+        return WMO_DESCRIPTIONS.getOrDefault(code, "Переменная облачность");
+    }
+
+    private BigDecimal readDecimal(JsonNode array, int index) {
+        JsonNode node = array.path(index);
+        if (node.isMissingNode() || node.isNull()) return null;
+        return BigDecimal.valueOf(node.asDouble()).setScale(1, RoundingMode.HALF_UP);
+    }
+
+    private Integer readInt(JsonNode array, int index) {
+        JsonNode node = array.path(index);
+        if (node.isMissingNode() || node.isNull()) return null;
+        return node.asInt();
+    }
+}

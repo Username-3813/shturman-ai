@@ -1,0 +1,91 @@
+server:
+  port: ${PORT}
+
+spring:
+  application:
+    name: shturman-ai
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE}
+  config:
+    import: optional:file:./.env[.properties]
+  output:
+    ansi:
+      enabled: ALWAYS
+
+  datasource:
+    url: jdbc:mariadb://${DB_HOST}:${DB_PORT}/${DB_NAME}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.mariadb.jdbc.Driver
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+  packages-to-scan: ru.shturmanai.controller
+
+app:
+  public-base-url: ${PUBLIC_BASE_URL}
+
+  geocoder:
+    dgis-api-key: ${DGIS_API_KEY}
+    connect-timeout-seconds: ${GEOCODER_CONNECT_TIMEOUT_SECONDS}
+    read-timeout-seconds: ${GEOCODER_READ_TIMEOUT_SECONDS}
+
+  # Поиск мест и фото через Places API 2ГИС (тот же ключ DGIS_API_KEY)
+  places:
+    search-limit: 12
+    photos-limit: 6
+    search-radius-meters: 50000
+    connect-timeout-seconds: 5
+    read-timeout-seconds: 8
+
+  jwt:
+    secret: ${JWT_SECRET}
+    access-token-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES}
+    refresh-token-ttl-days: ${JWT_REFRESH_TTL_DAYS}
+
+  ai:
+    job-timeout-seconds: ${AI_JOB_TIMEOUT_SECONDS}
+    chat-timeout-seconds: ${AI_CHAT_TIMEOUT_SECONDS}
+    base-url: ${AI_BASE_URL}
+    api-key: ${AI_API_KEY}
+    model: ${AI_MODEL}
+    temperature: ${AI_TEMPERATURE}
+    max-tokens: ${AI_MAX_TOKENS}
+    max-retries: ${AI_MAX_RETRIES}
+    connect-timeout-seconds: ${AI_CONNECT_TIMEOUT_SECONDS}
+    read-timeout-seconds: ${AI_READ_TIMEOUT_SECONDS}
+
+  itinerary:
+    min-transfer-minutes: 25
+
+  # Погода — Open-Meteo, бесплатный сервис без ключа API
+  weather:
+    connect-timeout-seconds: ${WEATHER_CONNECT_TIMEOUT_SECONDS}
+    read-timeout-seconds: ${WEATHER_READ_TIMEOUT_SECONDS}
+
+  export:
+    dir: ${EXPORT_DIR}
+
+  rate-limit:
+    login-per-minute: 5
+    register-per-minute: 3
+    places-per-minute: 30

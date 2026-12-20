@@ -1,0 +1,92 @@
+package ru.shturmanai.service;
+
+import ru.shturmanai.dto.request.LoginRequest;
+import ru.shturmanai.dto.request.RegisterRequest;
+import ru.shturmanai.dto.response.TokenResponse;
+import ru.shturmanai.entity.User;
+import ru.shturmanai.exception.BadRequestException;
+import ru.shturmanai.exception.ConflictException;
+import ru.shturmanai.exception.UnauthorizedException;
+import ru.shturmanai.repository.UserRepository;
+import ru.shturmanai.security.JwtService;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+
+@Service
+public class AuthService {
+
+    private static final String BAD_CREDENTIALS = "Неверный email или пароль";
+
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final JwtService jwtService;
+    private final RefreshTokenService refreshTokenService;
+
+    public AuthService(UserRepository userRepository,
+                       PasswordEncoder passwordEncoder,
+                       JwtService jwtService,
+                       RefreshTokenService refreshTokenService) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
+        this.refreshTokenService = refreshTokenService;
+    }
+
+    @Transactional
+    public TokenResponse register(RegisterRequest request) {
+        if (request.password().getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new BadRequestException("Пароль не должен быть длиннее 72 байт");
+        }
+
+        String email = normalizeEmail(request.email());
+        if (userRepository.existsByEmail(email)) {
+            throw new ConflictException("Пользователь с таким email уже существует");
+        }
+
+        User user = new User();
+        user.setEmail(email);
+        user.setPasswordHash(passwordEncoder.encode(request.password()));
+        user.setFullName(request.fullName().trim());
+        userRepository.save(user);
+        return issueTokens(user);
+    }
+
+    @Transactional
+    public TokenResponse login(LoginRequest request) {
+        User user = userRepository.findByEmail(normalizeEmail(request.email()))
+                .orElseThrow(() -> new UnauthorizedException(BAD_CREDENTIALS));
+
+        boolean tooLong = request.password().getBytes(StandardCharsets.UTF_8).length > 72;
+        if (tooLong || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            throw new UnauthorizedException(BAD_CREDENTIALS);
+        }
+        return issueTokens(user);
+    }
+
+    @Transactional
+    public TokenResponse refresh(String refreshToken) {
+        User user = refreshTokenService.consume(refreshToken);
+        return issueTokens(user);
+    }
+
+    @Transactional
+    public void logout(String refreshToken) {
+        refreshTokenService.revoke(refreshToken);
+    }
+
+    private TokenResponse issueTokens(User user) {
+        return new TokenResponse(
+                jwtService.generateAccessToken(user),
+                refreshTokenService.create(user),
+                "Bearer",
+                jwtService.getAccessTtlSeconds());
+    }
+
+    private String normalizeEmail(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
+    }
+}

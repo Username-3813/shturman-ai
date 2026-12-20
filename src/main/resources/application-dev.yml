@@ -1,0 +1,13 @@
+# Профиль разработки: SQL-логирование, длинные TTL токенов
+logging:
+  level:
+    org.hibernate.SQL: debug
+    org.hibernate.type.descriptor.sql.BasicBinder: trace
+    ru.shturmanai: debug
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %highlight(%-5level) %cyan(%logger{40}) - %msg%n"
+
+app:
+  jwt:
+    access-token-ttl-minutes: 120
+    refresh-token-ttl-days: 120

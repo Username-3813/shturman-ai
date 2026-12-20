@@ -1,0 +1,156 @@
+package ru.shturmanai.service;
+
+import ru.shturmanai.ai.Pace;
+import ru.shturmanai.ai.RouteGenerationRequest;
+import ru.shturmanai.ai.RoutePreferences;
+import ru.shturmanai.dto.request.GenerateItineraryRequest;
+import ru.shturmanai.entity.AiGenerationJob;
+import ru.shturmanai.entity.AiJobStatus;
+import ru.shturmanai.entity.Trip;
+import ru.shturmanai.entity.TripStatus;
+import ru.shturmanai.exception.ConflictException;
+import ru.shturmanai.exception.NotFoundException;
+import ru.shturmanai.integration.weather.WeatherClient;
+import ru.shturmanai.integration.weather.WeatherForecast;
+import ru.shturmanai.repository.AiGenerationJobRepository;
+import ru.shturmanai.repository.DayPlanRepository;
+import ru.shturmanai.repository.TripRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+
+@Service
+public class AiJobService {
+
+    private static final Logger log = LoggerFactory.getLogger(AiJobService.class);
+    private static final List<AiJobStatus> ACTIVE = List.of(AiJobStatus.PENDING, AiJobStatus.RUNNING);
+    private static final int MAX_ERROR_LENGTH = 2000;
+
+    private final AiGenerationJobRepository jobRepository;
+    private final TripRepository tripRepository;
+    private final DayPlanRepository dayPlanRepository;
+    private final TripService tripService;
+    private final WeatherClient weatherClient;
+    private final JsonMapper jsonMapper;
+
+    public AiJobService(AiGenerationJobRepository jobRepository,
+                        TripRepository tripRepository,
+                        DayPlanRepository dayPlanRepository,
+                        TripService tripService,
+                        WeatherClient weatherClient,
+                        JsonMapper jsonMapper) {
+        this.jobRepository = jobRepository;
+        this.tripRepository = tripRepository;
+        this.dayPlanRepository = dayPlanRepository;
+        this.tripService = tripService;
+        this.weatherClient = weatherClient;
+        this.jsonMapper = jsonMapper;
+    }
+
+    @Transactional
+    public AiGenerationJob createPending(Long userId, Long tripId, GenerateItineraryRequest request) {
+        tripService.getOwnedEditable(userId, tripId);
+        Trip trip = tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+
+        if (jobRepository.existsByTripIdAndStatusIn(tripId, ACTIVE))
+            throw new ConflictException("Генерация маршрута уже выполняется");
+        boolean regenerate = request != null && Boolean.TRUE.equals(request.regenerate());
+        if (!regenerate && dayPlanRepository.existsByTripId(tripId))
+            throw new ConflictException("Маршрут уже существует. Чтобы заменить его, укажи regenerate равный true");
+
+        Pace pace = Pace.NORMAL;
+        boolean withChildren = false;
+        int maxWalkingKm = 10;
+        if (request != null && request.preferences() != null) {
+            GenerateItineraryRequest.PreferencesRequest prefs = request.preferences();
+            if (prefs.pace() != null) pace = prefs.pace();
+            withChildren = Boolean.TRUE.equals(prefs.withChildren());
+            if (prefs.maxDailyWalkingKm() != null) maxWalkingKm = prefs.maxDailyWalkingKm();
+        }
+
+        RouteGenerationRequest aiRequest = new RouteGenerationRequest(
+                trip.getId(), trip.getCity(), trip.getCityLatitude(), trip.getCityLongitude(),
+                trip.getCityTimezone(), trip.getStartDate(), trip.getEndDate(),
+                trip.getBudget(), trip.getPeopleCount(), trip.getInterests(),
+                new RoutePreferences(pace, withChildren, maxWalkingKm), regenerate, fetchWeather(trip));
+
+        AiGenerationJob job = new AiGenerationJob();
+        job.setTripId(tripId);
+        job.setStatus(AiJobStatus.PENDING);
+        job.setRequestPayload(jsonMapper.writeValueAsString(aiRequest));
+        if (trip.getStatus() == TripStatus.DRAFT) trip.setStatus(TripStatus.PLANNING);
+        return jobRepository.saveAndFlush(job);
+    }
+
+    @Transactional(readOnly = true)
+    public AiGenerationJob getOwned(Long userId, Long jobId) {
+        AiGenerationJob job = jobRepository.findById(jobId).orElseThrow(() -> new NotFoundException("Задача не найдена"));
+        tripRepository.findById(job.getTripId()).filter(t -> t.getOwnerId().equals(userId))
+                .orElseThrow(() -> new NotFoundException("Задача не найдена"));
+        return job;
+    }
+
+    public List<String> warningsOf(AiGenerationJob job) {
+        if (job.getWarnings() == null || job.getWarnings().isBlank()) return List.of();
+        return jsonMapper.readValue(job.getWarnings(), new TypeReference<List<String>>() {});
+    }
+
+    @Transactional
+    public Optional<String> start(Long jobId) {
+        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
+        if (job == null || job.getStatus() != AiJobStatus.PENDING) return Optional.empty();
+        job.setStatus(AiJobStatus.RUNNING);
+        job.setStartedAt(LocalDateTime.now(ZoneOffset.UTC));
+        return Optional.of(job.getRequestPayload());
+    }
+
+    @Transactional
+    public void fail(Long jobId, String message) { fail(jobId, message, null); }
+
+    @Transactional
+    public void fail(Long jobId, String message, String rawResponse) {
+        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
+        if (job == null || !ACTIVE.contains(job.getStatus())) return;
+        job.setStatus(AiJobStatus.FAILED);
+        job.setErrorMessage(message.length() > MAX_ERROR_LENGTH ? message.substring(0, MAX_ERROR_LENGTH) : message);
+        if (rawResponse != null) job.setResponsePayload(rawResponse);
+        job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
+        tripRepository.findById(job.getTripId()).ifPresent(trip -> {
+            if (trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
+        });
+    }
+
+    @Transactional
+    public boolean failStale(Long jobId, Long tripId, String message) {
+        Optional<Trip> trip = tripRepository.findByIdForUpdate(tripId);
+        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
+        if (job == null || !ACTIVE.contains(job.getStatus())) return false;
+        job.setStatus(AiJobStatus.FAILED);
+        job.setErrorMessage(message);
+        job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
+        trip.ifPresent(t -> { if (t.getStatus() == TripStatus.PLANNING) t.setStatus(TripStatus.DRAFT); });
+        return true;
+    }
+
+    private WeatherForecast fetchWeather(Trip trip) {
+        try {
+            WeatherForecast forecast = weatherClient.getForecast(
+                    trip.getCityLatitude(), trip.getCityLongitude(),
+                    trip.getStartDate(), trip.getEndDate());
+            if (forecast == null) log.info("Погода для поездки {}: недоступна", trip.getId());
+            else log.info("Погода для поездки {}: {} дней", trip.getId(), forecast.days().size());
+            return forecast;
+        } catch (Exception e) {
+            log.warn("Погода для поездки {}: {}. AI продолжит без погоды", trip.getId(), e.getMessage());
+            return null;
+        }
+    }
+}

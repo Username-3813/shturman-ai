@@ -1,0 +1,73 @@
+package ru.shturmanai.dto.response;
+
+import ru.shturmanai.entity.RoutePoint;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
+
+@Schema(description = "Точка маршрута")
+public record PointResponse(
+        Long id,
+        Long dayId,
+        String type,
+        String name,
+        String description,
+        String address,
+        BigDecimal latitude,
+        BigDecimal longitude,
+        @Schema(type = "string", example = "10:00") @JsonFormat(pattern = "HH:mm") LocalTime startTime,
+        @Schema(type = "string", example = "12:00") @JsonFormat(pattern = "HH:mm") LocalTime endTime,
+        Integer durationMinutes,
+        @Schema(description = "Переезд от предыдущей точки (для первой точки дня null)") TransportResponse transportFromPrevious,
+        @Schema(description = "Стоимость за одного человека, рубли") BigDecimal costEstimate,
+        @Schema(description = "Порядок в дне, начиная с 1") int orderIndex,
+        @Schema(description = "Источник: AI, USER, EXTERNAL") String source,
+        BigDecimal confidence,
+        Instant createdAt,
+        Instant updatedAt,
+        @Schema(description = "Версия для оптимистичной блокировки") Long version
+) {
+    public static PointResponse from(RoutePoint point) {
+        return new PointResponse(
+                point.getId(),
+                point.getDayPlanId(),
+                point.getType().name(),
+                point.getName(),
+                point.getDescription(),
+                point.getAddress(),
+                point.getLatitude(),
+                point.getLongitude(),
+                point.getStartTime(),
+                point.getEndTime(),
+                point.getDurationMinutes(),
+                TransportResponse.from(point),
+                point.getCostEstimate(),
+                point.getOrderIndex(),
+                point.getSource().name(),
+                point.getConfidence(),
+                point.getCreatedAt().toInstant(ZoneOffset.UTC),
+                point.getUpdatedAt().toInstant(ZoneOffset.UTC),
+                point.getVersion());
+    }
+
+    @Schema(description = "Переезд от предыдущей точки маршрута")
+    public record TransportResponse(
+            @Schema(description = "Вид транспорта: WALK, METRO, BUS, TROLLEY, TRAM, TAXI, CAR, TRAIN, BIKE, OTHER") String mode,
+            @Schema(description = "Время в пути в минутах") Integer minutes,
+            @Schema(description = "Стоимость проезда за одного человека, рубли") BigDecimal cost,
+            @Schema(description = "Подсказка как добираться") String note
+    ) {
+        public static TransportResponse from(RoutePoint point) {
+            if (point.getTransportMode() == null) return null;
+            return new TransportResponse(
+                    point.getTransportMode().name(),
+                    point.getTransportMinutes(),
+                    point.getTransportCost() == null ? BigDecimal.ZERO : point.getTransportCost(),
+                    point.getTransportNote());
+        }
+    }
+}

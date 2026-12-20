@@ -1,22 +1,69 @@
+# Environment
 .env
 .env.*
 !.env.example
 secrets/
+
+# Certificates
 *.pem
 *.key
 *.p12
 *.pfx
-**/target/
-**/node_modules/
-**/dist/
-**/.vite/
+
+# Java and Maven
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+build/
+
+# Frontend
+node_modules/
+dist/
+.vite/
+coverage/
+
+# IntelliJ IDEA
 .idea/
-.vscode/
+*.iws
 *.iml
+*.ipr
+
+# Eclipse and STS
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings/
+.springBeans
+.sts4-cache
+
+# NetBeans
+/nbproject/private/
+/nbbuild/
+/nbdist/
+/.nb-gradle/
+
+# VS Code
+.vscode/
+
+# Logs
 *.log
 logs/
+
+# Backups and exports
 backups/
-*.sql
+exports/
 *.dump
+*.bak
+*.sql
+
+# Flyway migrations
+!**/src/main/resources/db/migration/**/*.sql
+
+# Operating systems
 .DS_Store
 Thumbs.db
+desktop.ini
+
+# Other
+.kilo/

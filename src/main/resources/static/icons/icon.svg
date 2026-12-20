@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#4338ca"/></linearGradient>
+    <linearGradient id="rose" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fbbf24"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="170" fill="#fff" opacity="0.95"/>
+  <circle cx="256" cy="256" r="170" fill="none" stroke="#4f46e5" stroke-width="6"/>
+  <g stroke="#4f46e5" stroke-width="6" stroke-linecap="round">
+    <line x1="256" y1="100" x2="256" y2="120"/><line x1="256" y1="392" x2="256" y2="412"/>
+    <line x1="100" y1="256" x2="120" y2="256"/><line x1="392" y1="256" x2="412" y2="256"/>
+  </g>
+  <g transform="translate(256 256)">
+    <polygon points="0,-130 26,0 0,40 -26,0" fill="url(#rose)"/>
+    <polygon points="0,130 26,0 0,-40 -26,0" fill="#64748b"/>
+    <circle cx="0" cy="0" r="14" fill="#fff" stroke="#4f46e5" stroke-width="4"/>
+    <text x="0" y="-150" text-anchor="middle" font-family="system-ui" font-size="36" font-weight="700" fill="#4f46e5">N</text>
+  </g>
+</svg>
