@@ -237,14 +237,16 @@ public class ServerRulesRouteBuilder {
         return best;
     }
 
-    /** Длительность посещения по рубрикам (ГТ-049). */
+    /** Длительность посещения по рубрикам (ГТ-049): первая подходящая запись справочника. */
     public int durationOf(CatalogPlace place) {
         String haystack = normalize(String.join(" ", place.rubrics()) + " " + normalize(place.name()));
         if (haystack.contains("музей") || haystack.contains("выставк")) return 90;
         if (haystack.contains("памятник") || haystack.contains("смотров")) return 30;
+        // «Зоопарк» проверяется раньше «парка»: слово «Зоопарки» содержит «парк»
+        if (haystack.contains("зоопарк") || haystack.contains("парк развлеч")
+                || haystack.contains("аттракцион") || haystack.contains("аквапарк")) return 120;
         if (haystack.contains("парк") || haystack.contains("набережн") || haystack.contains("сквер")) return 60;
         if (haystack.contains("кафе") || haystack.contains("ресторан") || haystack.contains("кофе")) return 60;
-        if (haystack.contains("зоопарк") || haystack.contains("парк развлеч") || haystack.contains("аттракцион")) return 120;
         return 45; // прочее или нет рубрики
     }
 
@@ -270,8 +272,7 @@ public class ServerRulesRouteBuilder {
             return new TransportEstimate("WALK", walkMinutes, true);
         }
         int cityMinutes = (int) Math.ceil(60.0 * km * DETOUR_COEFF / CITY_SPEED_KMH);
-        String mode = cityMinutes <= 12 ? "WALK" : km <= 2.0 ? "BUS" : "METRO";
-        if ("WALK".equals(mode)) return new TransportEstimate("WALK", walkMinutes, true);
+        String mode = km <= 3.0 ? "BUS" : "METRO";
         return new TransportEstimate(mode, cityMinutes, true);
     }
 
@@ -323,6 +324,7 @@ public class ServerRulesRouteBuilder {
                         .append("\",\"minutes\":").append(t.minutes())
                         .append(",\"cost\":0,\"note\":\"оценка по расстоянию (ESTIMATE)\"}");
             }
+            sb.append('}'); // закрываем объект точки
             usedRubrics.add(primaryRubric(point.place()));
         }
         sb.append("]}");

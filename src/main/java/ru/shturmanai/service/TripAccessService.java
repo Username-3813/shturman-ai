@@ -136,7 +136,7 @@ public class TripAccessService {
         invitationRepository.save(invitation);
 
         auditService.record(ownerId, AuditEvent.ActorType.USER, "INVITATION_CREATED",
-                "TRIP", tripId, Map.of("invitationId", invitation.getId()));
+                "TRIP", tripId, Map.of("invitationId", String.valueOf(invitation.getId())));
         return new CreatedInvitation(invitation.getId(), token, invitation.getExpiresAt());
     }
 
@@ -185,7 +185,7 @@ public class TripAccessService {
         memberRepository.save(member);
 
         auditService.record(userId, AuditEvent.ActorType.USER, "INVITATION_ACCEPTED",
-                "TRIP", tripId, Map.of("invitationId", invitation.getId()));
+                "TRIP", tripId, Map.of("invitationId", String.valueOf(invitation.getId())));
         return trip;
     }
 

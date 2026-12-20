@@ -269,11 +269,12 @@ public class QuotaService {
         List<String> warnings = new ArrayList<>();
         if (limitDay > 0) {
             int percent = usedDay * 100 / limitDay;
-            if (remainingDay == 0 && reserveLimit == 0) {
-                warnings.add("Дневной лимит «" + type.label() + "» исчерпан");
-            } else if (remainingDay == 0) {
-                warnings.add("Дневной лимит «" + type.label() + "» исчерпан, доступен резерв путешественника");
-            } else if (percent >= WARNING_THRESHOLD_PERCENT) {
+            // 0.9: уведомить при достижении 80%, 100% и восстановлении
+            if (remainingDay == 0) {
+                warnings.add("Дневной лимит «" + type.label() + "» исчерпан"
+                        + (reserveLimit > 0 ? ", доступен резерв путешественника" : ""));
+            }
+            if (percent >= WARNING_THRESHOLD_PERCENT) {
                 warnings.add("Использовано " + percent + "% дневного лимита «" + type.label() + "»");
             }
         }
