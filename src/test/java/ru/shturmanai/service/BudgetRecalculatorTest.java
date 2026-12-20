@@ -179,4 +179,26 @@ class BudgetRecalculatorTest {
         expense.setCreatedBy(7L);
         return expense;
     }
+
+    @Test
+    void countsFreeUnknownAndPaidVisitsSeparately() {
+        RoutePoint missing = point(PointType.ATTRACTION, "0");
+        missing.setCostEstimate(null);
+        when(routePointRepository.findByDayPlanTripIdOrderByOrder(1L)).thenReturn(List.of(
+                missing, point(PointType.ATTRACTION, "0"), point(PointType.ATTRACTION, "120")));
+        BudgetSnapshot result = recalculator.recalculate(1L, false);
+        assertThat(result.getPlannedExpenses()).isEqualByComparingTo("240");
+        assertThat(result.getDetails()).contains("Известно 2 из 3 статей", "COST_UNKNOWN")
+                .doesNotContain("Резерв бюджета доступен");
+    }
+
+    @Test
+    void missingFareCountsOnlyWhenLegExists() {
+        RoutePoint second = leg(TransportMode.TAXI, "0");
+        second.setTransportCost(null);
+        when(routePointRepository.findByDayPlanTripIdOrderByOrder(1L))
+                .thenReturn(List.of(point(PointType.ATTRACTION, "0"), second));
+        assertThat(recalculator.recalculate(1L, false).getDetails())
+                .contains("Известно 2 из 3 статей", "COST_UNKNOWN");
+    }
 }

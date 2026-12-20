@@ -322,7 +322,7 @@ public class ServerRulesRouteBuilder {
                 TransportEstimate t = point.transport();
                 sb.append(",\"transportFromPrevious\":{\"mode\":\"").append(t.mode())
                         .append("\",\"minutes\":").append(t.minutes())
-                        .append(",\"cost\":0,\"note\":\"оценка по расстоянию (ESTIMATE)\"}");
+                        .append(",\"cost\":null,\"note\":\"оценка по расстоянию (ESTIMATE)\"}");
             }
             sb.append('}'); // закрываем объект точки
             usedRubrics.add(primaryRubric(point.place()));

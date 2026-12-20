@@ -156,4 +156,19 @@ class AiRouteValidatorTest {
         var result = validator.validate(wrap("[" + day + "]", null), request(LocalDate.of(2026,10,10), LocalDate.of(2026,10,10), new BigDecimal("500"), 2));
         assertThat(result.warnings()).anyMatch(w -> w.contains("превышает бюджет"));
     }
+
+    @Test
+    void preservesUnknownPriceAndFareAlongsideExplicitZero() {
+        String first = pointJsonWithTransport("Первая","WALK","10:00","11:00",null)
+                .replace("\"costEstimate\":0", "\"costEstimate\":null");
+        String second = pointJsonWithTransport("Вторая","WALK","11:30","12:30",
+                "{\"mode\":\"METRO\",\"minutes\":15,\"cost\":null}");
+        String day = dayJson("2026-10-10", "[" + first + "," + second + "]");
+        LocalDate date = LocalDate.of(2026, 10, 10);
+        var points = validator.validate(wrap("[" + day + "]", null),
+                request(date, date, new BigDecimal("10000"), 1)).days().get(0).points();
+        assertThat(points.get(0).cost()).isNull();
+        assertThat(points.get(1).cost()).isEqualByComparingTo("0");
+        assertThat(points.get(1).transportFromPrevious().cost()).isNull();
+    }
 }

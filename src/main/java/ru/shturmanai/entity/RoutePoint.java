@@ -71,8 +71,8 @@ public class RoutePoint {
     @Column(name = "transport_note", length = 255)
     private String transportNote;
 
-    @Column(name = "cost_estimate", nullable = false, precision = 12, scale = 2)
-    private BigDecimal costEstimate = BigDecimal.ZERO;
+    @Column(name = "cost_estimate", precision = 12, scale = 2)
+    private BigDecimal costEstimate;
 
     /** Источник стоимости посещения (8.2, ФТ-048, КА-025). */
     @Enumerated(EnumType.STRING)

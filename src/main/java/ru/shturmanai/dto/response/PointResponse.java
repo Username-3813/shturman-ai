@@ -23,7 +23,7 @@ public record PointResponse(
         @Schema(type = "string", example = "12:00") @JsonFormat(pattern = "HH:mm") LocalTime endTime,
         Integer durationMinutes,
         @Schema(description = "Переезд от предыдущей точки (для первой точки дня null)") TransportResponse transportFromPrevious,
-        @Schema(description = "Стоимость за одного человека, рубли") BigDecimal costEstimate,
+        @Schema(description = "Цена посещения. null для неизвестной цены, 0 для бесплатного входа") BigDecimal costEstimate,
         @Schema(description = "Порядок в дне, начиная с 1") int orderIndex,
         @Schema(description = "Источник: AI, USER, EXTERNAL") String source,
         BigDecimal confidence,
@@ -58,7 +58,7 @@ public record PointResponse(
     public record TransportResponse(
             @Schema(description = "Вид транспорта: WALK, METRO, BUS, TROLLEY, TRAM, TAXI, CAR, TRAIN, BIKE, OTHER") String mode,
             @Schema(description = "Время в пути в минутах") Integer minutes,
-            @Schema(description = "Стоимость проезда за одного человека, рубли") BigDecimal cost,
+            @Schema(description = "Цена проезда. null при отсутствии данных, такси и авто за группу") BigDecimal cost,
             @Schema(description = "Подсказка как добираться") String note
     ) {
         public static TransportResponse from(RoutePoint point) {
@@ -66,7 +66,7 @@ public record PointResponse(
             return new TransportResponse(
                     point.getTransportMode().name(),
                     point.getTransportMinutes(),
-                    point.getTransportCost() == null ? BigDecimal.ZERO : point.getTransportCost(),
+                    point.getTransportCost(),
                     point.getTransportNote());
         }
     }

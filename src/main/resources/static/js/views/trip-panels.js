@@ -51,7 +51,7 @@ export function renderBudget(root, ctx) {
         <div class="mb-3 flex items-center justify-between">
             <h2 class="text-lg font-bold"><i class="fa-solid fa-wallet text-brand-600"></i> Бюджет на группу</h2>
             <span class="rounded-full px-3 py-1 text-xs font-medium ${style.badge}">
-                <i class="fa-solid ${style.icon} mr-1"></i>${esc(b.stateLabel || '')}
+                <i class="fa-solid ${style.icon} mr-1"></i>${b.unknownArticles > 0 && state === 'GREEN' ? 'Неполный расчёт' : esc(b.stateLabel || '')}
             </span>
         </div>
         <div class="flex items-end justify-between">
@@ -63,7 +63,7 @@ export function renderBudget(root, ctx) {
         </div>
         <div class="mt-3 h-2.5 rounded-full bg-slate-100"><div class="h-2.5 rounded-full ${style.bar}" style="width: ${percent}%"></div></div>
         <div class="mt-1 flex items-center justify-between text-xs text-slate-500">
-            <span>Факт: ${esc(formatMoney(b.factTotal || 0))} · Прогноз: ${esc(formatMoney(b.forecast || b.plannedExpenses))} (${percent}%)</span>
+            <span>Факт: ${esc(formatMoney(b.factTotal || 0))} · ${b.unknownArticles > 0 ? 'Известная часть прогноза' : 'Прогноз'}: ${esc(formatMoney(b.forecast || b.plannedExpenses))} (${percent}%)</span>
             <span>${esc(b.knownShares || '')}</span>
         </div>
         ${b.requiresOwnerConfirmation ? `

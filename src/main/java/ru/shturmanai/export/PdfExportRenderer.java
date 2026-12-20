@@ -140,7 +140,7 @@ public class PdfExportRenderer {
                 table.addCell(cell(point.name(), small, null));
                 table.addCell(cell(point.address() == null ? "-" : point.address(), small, null));
                 table.addCell(cell(point.transport() == null ? "-" : point.transport(), small, null));
-                table.addCell(cell(money(point.cost()) + " руб.", small, null));
+                table.addCell(cell(point.cost() == null ? "Цена неизвестна" : money(point.cost()) + " руб.", small, null));
             }
             document.add(table);
             String dayTransport = dayTransportSummary(day);

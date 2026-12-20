@@ -183,7 +183,9 @@ public class BudgetRecalculator {
             }
             case ORANGE -> warnings.add("Превышение до 10%: требуется подтверждение владельца");
             case YELLOW -> warnings.add("Использовано больше 90% бюджета");
-            case GREEN -> warnings.add("Резерв бюджета доступен");
+            case GREEN -> {
+                if (unknownArticles == 0) warnings.add("Резерв бюджета доступен");
+            }
         }
         warnings.add("Проживание и билеты до города не входят в расчёт (ФТ-070)");
         return warnings;
@@ -202,29 +204,26 @@ public class BudgetRecalculator {
         int children = trip.getChildrenCount();
 
         for (RoutePoint point : routePointRepository.findByDayPlanTripIdOrderByOrder(trip.getId())) {
-            // Плановая статья посещения: бесплатное посещение не добавляет статью (ГТ-055)
-            if (point.getCostEstimate() != null && point.getCostEstimate().signum() > 0) {
-                addArticle(result, categoryOf(point.getType()).name(), point.getCostEstimate(),
-                        true, adults, children,
-                        point.getCostSource() == null ? ru.shturmanai.entity.CostSource.ESTIMATE : point.getCostSource());
-            }
-            // Переезд от предыдущей точки считается даже у бесплатного посещения (ФТ-044, ФТ-067)
-            if (point.getTransportCost() != null && point.getTransportCost().signum() > 0) {
-                boolean perPerson = perPersonMode(point.getTransportMode());
+            addArticle(result, categoryOf(point.getType()).name(), point.getCostEstimate(),
+                    true, adults, children);
+            // Участок без тарифа отличается от отсутствия самого участка.
+            if (point.getTransportMode() != null) {
                 addArticle(result, BudgetCategory.TRANSPORT.name(), point.getTransportCost(),
-                        perPerson, adults, children,
-                        point.getTransportCostSource() == null ? ru.shturmanai.entity.CostSource.ESTIMATE : point.getTransportCostSource());
+                        perPersonMode(point.getTransportMode()), adults, children);
             }
         }
         return result;
     }
 
     private void addArticle(Map<String, CategoryTotal> result, String category, BigDecimal rate,
-                            boolean perPerson, BigDecimal adults, int children,
-                            ru.shturmanai.entity.CostSource source) {
+                            boolean perPerson, BigDecimal adults, int children) {
+        if (rate == null) {
+            result.merge(category, new CategoryTotal(BigDecimal.ZERO, 0, 1), CategoryTotal::plus);
+            return;
+        }
         // Статья округляется один раз после умножения (ГТ-056)
         BigDecimal adultPart = rate.multiply(adults).setScale(2, RoundingMode.HALF_UP);
-        if (perPerson && children > 0) {
+        if (perPerson && children > 0 && rate.signum() > 0) {
             // Детская ставка не подтверждена: не заменяем взрослым тарифом (ФТ-066, ГТ-055)
             result.merge(category, new CategoryTotal(adultPart, 1, 1), CategoryTotal::plus);
         } else {

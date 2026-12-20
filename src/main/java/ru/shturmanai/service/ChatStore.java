@@ -360,7 +360,7 @@ public class ChatStore {
             after.put("description", newDescription);
             point.setDescription(newDescription);
         }
-        if (newCost != null && newCost.compareTo(point.getCostEstimate()) != 0) {
+        if (newCost != null && (point.getCostEstimate() == null || newCost.compareTo(point.getCostEstimate()) != 0)) {
             before.put("costEstimate", point.getCostEstimate());
             after.put("costEstimate", newCost);
             point.setCostEstimate(newCost);
@@ -439,8 +439,8 @@ public class ChatStore {
                     || change.transportMinutes() < 1 || change.transportMinutes() > MAX_TRANSPORT_MINUTES) {
                 return Optional.empty();
             }
-            BigDecimal cost = change.transportCost() == null ? BigDecimal.ZERO : change.transportCost();
-            if (cost.signum() < 0 || cost.compareTo(COST_LIMIT) >= 0) {
+            BigDecimal cost = change.transportCost();
+            if (cost != null && (cost.signum() < 0 || cost.compareTo(COST_LIMIT) >= 0)) {
                 return Optional.empty();
             }
             String note = change.transportNote() == null || change.transportNote().isBlank()
@@ -449,7 +449,7 @@ public class ChatStore {
                 return Optional.empty();
             }
             return Optional.of(new TransportUpdate(newMode, change.transportMinutes(),
-                    cost.setScale(2, RoundingMode.HALF_UP), note, false));
+                    cost == null ? null : cost.setScale(2, RoundingMode.HALF_UP), note, false));
         }
         // правка существующего участка без смены вида транспорта
         if (point.getTransportMode() == null) {
@@ -518,8 +518,8 @@ public class ChatStore {
         if (u.minutes() != null && !u.minutes().equals(point.getTransportMinutes())) {
             point.setTransportMinutes(u.minutes());
         }
-        if (u.cost() != null && point.getTransportCost() != null
-                && u.cost().compareTo(point.getTransportCost()) != 0) {
+        if (u.cost() != null && (point.getTransportCost() == null
+                || u.cost().compareTo(point.getTransportCost()) != 0)) {
             point.setTransportCost(u.cost());
         }
         if (u.note() != null && !u.note().equals(point.getTransportNote())) {

@@ -16,16 +16,24 @@ function formatDuration(totalMinutes) {
 
 /** Суммарная дорога по участкам между точками дня: минуты и цена на человека. */
 function legTotals(points) {
-    let minutes = 0, cost = 0, legs = 0;
+    let minutes = 0, cost = 0, groupCost = 0, legs = 0, missing = 0;
     (points || []).forEach((p) => {
         const leg = p.transportFromPrevious;
         if (leg && leg.mode) {
             legs++;
             minutes += Number(leg.minutes || 0);
-            cost += Number(leg.cost || 0);
+            if (leg.cost == null) missing++;
+            else if (['CAR', 'TAXI'].includes(leg.mode)) groupCost += Number(leg.cost);
+            else cost += Number(leg.cost);
         }
     });
-    return {minutes, cost, legs};
+    return {minutes, cost, groupCost, legs, missing};
+}
+
+function appendFares(parts, totals) {
+    if (totals.cost > 0) parts.push(formatMoney(totals.cost) + ' / чел.');
+    if (totals.groupCost > 0) parts.push(formatMoney(totals.groupCost) + ' за группу');
+    if (totals.missing) parts.push('Без цены: ' + totals.missing);
 }
 
 function transportStrip(point, ctx, index) {
@@ -37,8 +45,8 @@ function transportStrip(point, ctx, index) {
         const mode = TRANSPORT_MODES[leg.mode] || TRANSPORT_MODES.OTHER;
         const parts = [mode.label];
         if (leg.minutes) parts.push(leg.minutes + ' мин');
-        const cost = Number(leg.cost || 0);
-        if (cost > 0) parts.push(formatMoney(cost) + ' / чел.');
+        if (leg.cost == null) parts.push('Цена неизвестна');
+        else parts.push(formatMoney(leg.cost) + (['TAXI', 'CAR'].includes(leg.mode) ? ' за группу' : ' / чел.'));
         return `
     <div class="flex items-center gap-2 border-b border-dashed border-slate-200 bg-slate-50/70 px-5 py-2 text-xs text-slate-500">
         <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-brand-600 shadow-sm">
@@ -102,9 +110,9 @@ function transportEditorModal(ctx, pointId) {
                     <p class="mt-1 text-sm text-rose-600" data-error-for="minutes"></p>
                 </div>
                 <div>
-                    <label class="${CLS.label}">Цена проезда, ₽ / чел.</label>
-                    <input name="cost" type="number" min="0" step="1" class="${CLS.input}"
-                        value="${hasLeg ? esc(Number(leg.cost || 0)) : '0'}">
+                    <label class="${CLS.label}">Цена, ₽ (такси и авто за группу, остальное за человека)</label>
+                    <input name="cost" type="number" min="0" step="0.01" placeholder="Цена неизвестна" class="${CLS.input}"
+                        value="${hasLeg && leg.cost != null ? esc(leg.cost) : ''}">
                     <p class="mt-1 text-sm text-rose-600" data-error-for="cost"></p>
                 </div>
             </div>
@@ -149,7 +157,7 @@ function transportEditorModal(ctx, pointId) {
         }
 
         const minutes = Number(form.minutes.value);
-        const cost = Number(form.cost.value || 0);
+        const cost = form.cost.value === '' ? null : Number(form.cost.value);
         const problems = [];
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TRANSPORT_MINUTES) {
             problems.push({field: 'minutes', message: `От 1 до ${MAX_TRANSPORT_MINUTES} минут`});
@@ -165,7 +173,7 @@ function transportEditorModal(ctx, pointId) {
         const body = {
             mode,
             minutes,
-            cost: Math.round(cost * 100) / 100,
+            cost: cost == null ? null : Math.round(cost * 100) / 100,
             note: form.note.value.trim() || null
         };
         setBusy(button, true, 'Сохраняем...');
@@ -197,7 +205,7 @@ function pointCard(point, day, showPhotos) {
     let time = 'Без времени';
     if (point.startTime) time = point.endTime ? `${point.startTime} - ${point.endTime}` : point.startTime;
     const cost = Number(point.costEstimate);
-    let costText = 'Бесплатно';
+    let costText = point.costEstimate == null ? 'Цена неизвестна' : 'Бесплатно';
     if (cost > 0) costText = `${formatMoney(cost)} за человека`;
 
     return `
@@ -272,7 +280,7 @@ function dayTransportBadge(points) {
     const totals = legTotals(points);
     if (!totals.legs) return '';
     const parts = [`В пути ${formatDuration(totals.minutes)}`];
-    if (totals.cost > 0) parts.push(formatMoney(totals.cost) + ' / чел.');
+    appendFares(parts, totals);
     return `<span class="rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-white" title="Суммарная дорога между точками дня">
         <i class="fa-solid fa-route"></i> ${esc(parts.join(' · '))}</span>`;
 }
@@ -281,11 +289,11 @@ function dayTransportBadge(points) {
 function tripTransportSummary(days) {
     const totals = (days || []).reduce((acc, d) => {
         const t = legTotals(d.points);
-        return {minutes: acc.minutes + t.minutes, cost: acc.cost + t.cost, legs: acc.legs + t.legs};
-    }, {minutes: 0, cost: 0, legs: 0});
+        return {minutes: acc.minutes + t.minutes, cost: acc.cost + t.cost, missing: acc.missing + t.missing, groupCost: acc.groupCost + t.groupCost, legs: acc.legs + t.legs};
+    }, {minutes: 0, cost: 0, groupCost: 0, legs: 0, missing: 0});
     if (!totals.legs) return '';
     const parts = [`Дорога на поездку: ${formatDuration(totals.minutes)} в пути`];
-    if (totals.cost > 0) parts.push(`${formatMoney(totals.cost)} / чел. на проезд`);
+    appendFares(parts, totals);
     return `
     <div class="flex flex-wrap items-center gap-2 rounded-2xl border border-brand-100 bg-brand-50/60 px-5 py-3 text-sm text-brand-800">
         <i class="fa-solid fa-route text-brand-600"></i>

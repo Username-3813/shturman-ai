@@ -1,5 +1,5 @@
 /* Service worker приложения Штурман AI */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const APP_SHELL_CACHE = `tp-app-shell-${VERSION}`;
 const ROUTES_CACHE = `tp-routes-${VERSION}`;
 const APP_SHELL = [

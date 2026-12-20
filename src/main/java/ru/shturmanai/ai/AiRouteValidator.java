@@ -162,7 +162,7 @@ public class AiRouteValidator {
                 problems.add(label + "повтор названия в одном дне");
                 continue;
             }
-            if (point.cost().compareTo(REALISTIC_COST_LIMIT) > 0) {
+            if (point.cost() != null && point.cost().compareTo(REALISTIC_COST_LIMIT) > 0) {
                 warnings.add(label + "нереалистичная стоимость " + point.cost().setScale(0, RoundingMode.HALF_UP) + " ₽");
             }
             valid.add(point);
@@ -224,16 +224,16 @@ public class AiRouteValidator {
             return null;
         }
 
-        BigDecimal cost = dto.costEstimate() == null ? BigDecimal.ZERO : dto.costEstimate();
-        if (cost.signum() < 0) {
+        BigDecimal cost = dto.costEstimate();
+        if (cost != null && cost.signum() < 0) {
             problems.add(label + "отрицательная стоимость");
             return null;
         }
-        if (cost.compareTo(COST_HARD_LIMIT) >= 0) {
+        if (cost != null && cost.compareTo(COST_HARD_LIMIT) >= 0) {
             problems.add(label + "стоимость выходит за допустимые пределы");
             return null;
         }
-        cost = cost.setScale(2, RoundingMode.HALF_UP);
+        if (cost != null) cost = cost.setScale(2, RoundingMode.HALF_UP);
 
         BigDecimal confidence = null;
         if (dto.confidence() != null) {
@@ -269,12 +269,12 @@ public class AiRouteValidator {
             warnings.add(label + "некорректное время в пути от предыдущей точки, транспорт убран");
             return null;
         }
-        BigDecimal cost = dto.cost() == null ? BigDecimal.ZERO : dto.cost();
-        if (cost.signum() < 0 || cost.compareTo(COST_HARD_LIMIT) >= 0) {
+        BigDecimal cost = dto.cost();
+        if (cost != null && (cost.signum() < 0 || cost.compareTo(COST_HARD_LIMIT) >= 0)) {
             warnings.add(label + "некорректная стоимость переезда, транспорт убран");
             return null;
         }
-        cost = cost.setScale(2, RoundingMode.HALF_UP);
+        if (cost != null) cost = cost.setScale(2, RoundingMode.HALF_UP);
         String note = truncate(blankToNull(dto.note()), 255);
         return new ValidTransport(mode, minutes, cost, note);
     }
@@ -338,8 +338,9 @@ public class AiRouteValidator {
         // Стоимость точек + стоимость переездов между ними, всё умножается на число людей
         BigDecimal perPerson = days.stream()
                 .flatMap(day -> day.points().stream())
-                .map(p -> p.cost().add(p.transportFromPrevious() == null
-                        ? BigDecimal.ZERO : p.transportFromPrevious().cost()))
+                .flatMap(p -> java.util.stream.Stream.of(p.cost(),
+                        p.transportFromPrevious() == null ? null : p.transportFromPrevious().cost()))
+                .filter(java.util.Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal total = perPerson.multiply(BigDecimal.valueOf(request.peopleCount()));
         BigDecimal limit = request.budget().multiply(BUDGET_FACTOR);

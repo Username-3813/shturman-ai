@@ -62,7 +62,7 @@ export function createTripMap(root, trip) {
         if (!mapgl.Popup) return;
         closePopup();
         const time = point.startTime ? (point.endTime ? `${point.startTime} - ${point.endTime}` : point.startTime) : '';
-        const cost = Number(point.costEstimate || 0);
+        const cost = point.costEstimate == null ? null : Number(point.costEstimate);
         const rows = [];
         if (time) rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-regular fa-clock" style="color:#94a3b8"></i> ${esc(time)}</div>`);
         if (point.address) rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid fa-location-dot" style="color:#94a3b8"></i> ${esc(point.address)}</div>`);
@@ -72,10 +72,11 @@ export function createTripMap(root, trip) {
             const legParts = [mode.label];
             if (leg.minutes) legParts.push(leg.minutes + ' мин');
             const legCost = Number(leg.cost || 0);
-            if (legCost > 0) legParts.push(legCost.toLocaleString('ru-RU') + ' ₽');
+            if (leg.cost == null) legParts.push('Цена неизвестна');
+            else if (legCost > 0) legParts.push(legCost.toLocaleString('ru-RU') + ' ₽');
             rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid ${mode.icon}" style="color:#94a3b8"></i> Дорога сюда: ${esc(legParts.join(' · '))}</div>`);
         }
-        rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid fa-wallet" style="color:#94a3b8"></i> ${cost > 0 ? esc(Number(cost).toLocaleString('ru-RU')) + ' ₽ / чел.' : 'Бесплатно'}</div>`);
+        rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid fa-wallet" style="color:#94a3b8"></i> ${cost == null ? 'Цена неизвестна' : cost > 0 ? esc(Number(cost).toLocaleString('ru-RU')) + ' ₽ / чел.' : 'Бесплатно'}</div>`);
         popup = new mapgl.Popup(map, {
             coordinates: pos,
             content: `<div style="font-family:inherit;min-width:170px;max-width:240px;padding:10px 12px">

@@ -47,7 +47,8 @@ export function toast(message, type = 'info') {
 }
 
 export function formatMoney(value) {
-    return Number(value || 0).toLocaleString('ru-RU', {maximumFractionDigits: 0}) + ' ₽';
+    if (value == null) return 'Цена неизвестна';
+    return Number(value).toLocaleString('ru-RU', {maximumFractionDigits: 2}) + ' ₽';
 }
 
 function parseIso(iso) {

@@ -202,7 +202,7 @@ class PlaceSearchServiceTest {
             assertThat(saved.getSource()).isEqualTo(PointSource.EXTERNAL);
             assertThat(saved.getType()).isEqualTo(PointType.ATTRACTION);
             assertThat(saved.getOrderIndex()).isEqualTo(3);
-            assertThat(saved.getCostEstimate()).isEqualByComparingTo("0");
+            assertThat(saved.getCostEstimate()).isNull();
             assertThat(saved.getLatitude().scale()).isLessThanOrEqualTo(6);
             assertThat(response.name()).isEqualTo("Казанский кремль");
             verify(budgetRecalculator).recalculate(1L, false);

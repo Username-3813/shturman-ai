@@ -58,11 +58,11 @@ public class RoutePointService {
         if (request.minutes() < 1 || request.minutes() > MAX_TRANSPORT_MINUTES) {
             throw new BadRequestException("Время в пути — от 1 до " + MAX_TRANSPORT_MINUTES + " минут");
         }
-        BigDecimal cost = request.cost() == null ? BigDecimal.ZERO : request.cost();
-        if (cost.signum() < 0) {
+        BigDecimal cost = request.cost();
+        if (cost != null && cost.signum() < 0) {
             throw new BadRequestException("Стоимость проезда не может быть отрицательной");
         }
-        if (cost.compareTo(COST_HARD_LIMIT) >= 0) {
+        if (cost != null && cost.compareTo(COST_HARD_LIMIT) >= 0) {
             throw new BadRequestException("Стоимость проезда выходит за допустимые пределы");
         }
         if (request.note() != null && request.note().strip().length() > 255) {
@@ -71,7 +71,8 @@ public class RoutePointService {
         RoutePoint point = loadPoint(pointId, tripId);
         point.setTransportMode(request.mode());
         point.setTransportMinutes(request.minutes());
-        point.setTransportCost(cost.setScale(2, RoundingMode.HALF_UP));
+        point.setTransportCost(cost == null ? null : cost.setScale(2, RoundingMode.HALF_UP));
+        point.setTransportCostSource(cost == null ? null : ru.shturmanai.entity.CostSource.MANUAL);
         point.setTransportNote(normalizeNote(request.note()));
         RoutePoint saved = routePointRepository.saveAndFlush(point);
         budgetRecalculator.recalculate(tripId, false);
@@ -86,6 +87,7 @@ public class RoutePointService {
         point.setTransportMode(null);
         point.setTransportMinutes(null);
         point.setTransportCost(null);
+        point.setTransportCostSource(null);
         point.setTransportNote(null);
         RoutePoint saved = routePointRepository.saveAndFlush(point);
         budgetRecalculator.recalculate(tripId, false);

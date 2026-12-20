@@ -130,7 +130,7 @@ public class PlaceSearchService {
         point.setAddress(blankToNull(request.address()));
         point.setLatitude(lat);
         point.setLongitude(lon);
-        point.setCostEstimate(BigDecimal.ZERO);
+        point.setCostEstimate(null);
         point.setSource(PointSource.EXTERNAL);
         point.setOrderIndex(routePointRepository.findMaxOrderIndex(day.getId()) + 1);
         routePointRepository.save(point);

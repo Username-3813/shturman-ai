@@ -18,7 +18,7 @@ public record UpdateTransportRequest(
         @Schema(description = "Время в пути в минутах, от 1 до 480", example = "15")
         Integer minutes,
 
-        @Schema(description = "Стоимость проезда за одного человека, рубли. 0 — бесплатно", example = "60")
+        @Schema(description = "Такси и авто за группу, остальное за человека. null при неизвестной цене, 0 за бесплатный проезд", example = "60")
         @DecimalMin(value = "0", message = "Стоимость проезда не может быть отрицательной")
         @Digits(integer = 10, fraction = 2, message = "Стоимость проезда — слишком большое число")
         BigDecimal cost,
