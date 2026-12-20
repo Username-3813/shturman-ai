@@ -90,6 +90,10 @@ app:
   # Местное время сброса суточных квот для показа в интерфейсе
   default-timezone: ${APP_DEFAULT_TIMEZONE:Europe/Moscow}
 
+  # Клиентский ключ карты MapGL для фронтенда (КА-041): ограничить доменом
+  map:
+    key: ${DGIS_MAP_API_KEY:}
+
   jwt:
     secret: ${JWT_SECRET}
     access-token-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES}

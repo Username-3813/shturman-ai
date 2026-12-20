@@ -25,7 +25,7 @@ class AiRouteValidatorTest {
     private RouteGenerationRequest request(LocalDate start, LocalDate end, BigDecimal budget, int people) {
         return new RouteGenerationRequest(1L, "Казань",
                 new BigDecimal("55.796289"), new BigDecimal("49.108795"), "Europe/Moscow",
-                start, end, budget, people, List.of(), null, false, null);
+                start, end, budget, people, people, 0, "RUB", List.of(), null, false, null);
     }
 
     private String wrap(String days, String warnings) {

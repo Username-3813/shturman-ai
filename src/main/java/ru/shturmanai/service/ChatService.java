@@ -38,23 +38,35 @@ public class ChatService {
     private static final int MAX_PAGE_SIZE = 100;
 
     private final TripService tripService;
+    private final TripAccessService accessService;
     private final ChatStore chatStore;
     private final AiClient aiClient;
     private final ChatMessageRepository chatMessageRepository;
+    private final ru.shturmanai.service.quota.QuotaService quotaService;
+    private final ru.shturmanai.service.SwitchService switchService;
+    private final IdempotencyService idempotencyService;
     private final JsonMapper jsonMapper;
     private final long timeoutSeconds;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public ChatService(TripService tripService,
+                       TripAccessService accessService,
                        ChatStore chatStore,
                        AiClient aiClient,
                        ChatMessageRepository chatMessageRepository,
+                       ru.shturmanai.service.quota.QuotaService quotaService,
+                       ru.shturmanai.service.SwitchService switchService,
+                       IdempotencyService idempotencyService,
                        JsonMapper jsonMapper,
                        @Value("${app.ai.chat-timeout-seconds}") long timeoutSeconds) {
         this.tripService = tripService;
+        this.accessService = accessService;
         this.chatStore = chatStore;
         this.aiClient = aiClient;
         this.chatMessageRepository = chatMessageRepository;
+        this.quotaService = quotaService;
+        this.switchService = switchService;
+        this.idempotencyService = idempotencyService;
         this.jsonMapper = jsonMapper;
         this.timeoutSeconds = timeoutSeconds;
     }
@@ -77,16 +89,48 @@ public class ChatService {
         return chatMessageRepository.findByTripId(tripId, PageRequest.of(page, size, order));
     }
 
+    /**
+     * Сообщение в чат поездки (ТЗ 5.0, 0.7, НФТ-046).
+     * Личный чат доступен владельцу и участникам; одновременно списывается
+     * личная квота AI-чат и, для участника, групповая квота общего чата (V5-07).
+     * Результат ИИ является предложением: маршрут меняется только после
+     * подтверждения владельцем (0.6).
+     */
+    public ChatExchangeResponse send(Long userId, Long tripId, SendChatMessageRequest request,
+                                     String idempotencyKey) {
+        ru.shturmanai.entity.Trip trip = accessService.readable(userId, tripId);
+        // Аварийный выключатель ИИ: немедленная блокировка расходных вызовов
+        switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.AI);
+
+        IdempotencyService.IdempotentResult<ChatExchangeResponse> result = idempotencyService.execute(
+                userId, "POST:/trips/chat/messages", idempotencyKey, request, ChatExchangeResponse.class,
+                () -> {
+                    // Квоты: личная + групповая одновременно (НФТ-046, 0.9)
+                    quotaService.consumeChat(userId, tripId, accessService.isParticipant(tripId, userId));
+                    ChatMessage userMessage = chatStore.saveUserMessage(userId, tripId,
+                            request.dayPlanId(), request.content());
+                    ChatRequest chatRequest = chatStore.buildRequest(
+                            tripId, request.dayPlanId(), userMessage.getContent(), userMessage.getId());
+                    ChatResponse response = callAi(chatRequest);
+                    ChatMessage aiMessage = chatStore.saveAiReply(tripId, request.dayPlanId(), response);
+                    return new ChatExchangeResponse(toResponse(userMessage), toResponse(aiMessage));
+                });
+        return result.value();
+    }
+
+    /** Совместимость с прежним вызовом без ключа идемпотентности. */
     public ChatExchangeResponse send(Long userId, Long tripId, SendChatMessageRequest request) {
-        tripService.getOwnedEditable(userId, tripId);
+        return send(userId, tripId, request, null);
+    }
 
-        ChatMessage userMessage = chatStore.saveUserMessage(userId, tripId, request.dayPlanId(), request.content());
-        ChatRequest chatRequest = chatStore.buildRequest(
-                tripId, request.dayPlanId(), userMessage.getContent(), userMessage.getId());
+    /** Применяет предложение ИИ (0.6, КА-033) — только владелец. */
+    public Map<String, Object> applyProposal(Long userId, Long tripId, Long messageId, Long expectedVersion) {
+        return chatStore.applyProposal(userId, tripId, messageId, expectedVersion);
+    }
 
-        ChatResponse response = callAi(chatRequest);
-        ChatMessage aiMessage = chatStore.saveAiReply(tripId, request.dayPlanId(), response);
-        return new ChatExchangeResponse(toResponse(userMessage), toResponse(aiMessage));
+    /** Отклоняет предложение ИИ (0.6) — только владелец. */
+    public void rejectProposal(Long userId, Long tripId, Long messageId) {
+        chatStore.rejectProposal(userId, tripId, messageId);
     }
 
     public ChatMessageResponse toResponse(ChatMessage message) {

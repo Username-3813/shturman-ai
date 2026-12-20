@@ -71,6 +71,17 @@ public class ItineraryApplyService {
 
     @Transactional
     public void apply(Long jobId, String rawResponse) {
+        apply(jobId, rawResponse, ru.shturmanai.entity.SelectionMode.AI);
+    }
+
+    /**
+     * Применяет результат генерации (ТЗ 5.0, ГТ-039, КА-033):
+     * итог записывается одной транзакцией при совпадении версии маршрута
+     * и действующем статусе поездки. При расхождении задача получает
+     * ROUTE_CHANGED, текущий маршрут остаётся без изменений.
+     */
+    @Transactional
+    public void apply(Long jobId, String rawResponse, ru.shturmanai.entity.SelectionMode selectionMode) {
         AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
         if (job == null || job.getStatus() != AiJobStatus.RUNNING) return;
         Trip trip = tripRepository.findByIdForUpdate(job.getTripId()).orElse(null);
@@ -78,8 +89,15 @@ public class ItineraryApplyService {
 
         job.setResponsePayload(rawResponse);
         RouteGenerationRequest request = jsonMapper.readValue(job.getRequestPayload(), RouteGenerationRequest.class);
+        job.setSelectionMode(selectionMode);
 
         if (!trip.getStatus().isRouteEditable()) { fail(job, trip, "Статус поездки изменился, маршрут не сохранен"); return; }
+        // ГТ-039: версия маршрута на момент применения должна совпадать с зафиксированной
+        if (job.getExpectedRouteVersion() != null
+                && !job.getExpectedRouteVersion().equals(trip.getVersion())) {
+            fail(job, trip, "ROUTE_CHANGED: маршрут изменился во время генерации, результат отклонён");
+            return;
+        }
         if (!request.startDate().equals(trip.getStartDate()) || !request.endDate().equals(trip.getEndDate())
                 || !request.city().equals(trip.getCity())) {
             fail(job, trip, "Даты или город поездки изменились во время генерации, маршрут не сохранен"); return;
@@ -114,6 +132,9 @@ public class ItineraryApplyService {
                 point.setName(validPoint.name());
                 point.setDescription(validPoint.description());
                 point.setAddress(validPoint.address());
+                // Источник стоимости и валюта обязательны (8.2, ФТ-007, КА-025)
+                point.setCostSource(ru.shturmanai.entity.CostSource.ESTIMATE);
+                point.setCurrency(trip.getCurrency());
                 // Геокодируем адрес через Яндекс — заменяем координаты AI на реальные
                 BigDecimal[] realCoords = geocodePoint(validPoint, request.city());
                 if (realCoords != null) {
@@ -132,18 +153,29 @@ public class ItineraryApplyService {
                     point.setTransportMinutes(validPoint.transportFromPrevious().minutes());
                     point.setTransportCost(validPoint.transportFromPrevious().cost());
                     point.setTransportNote(validPoint.transportFromPrevious().note());
+                    // Переезд в резервном режиме — оценка по расстоянию (ГТ-052)
+                    point.setTransportCostSource(selectionMode == ru.shturmanai.entity.SelectionMode.SERVER_RULES
+                            ? ru.shturmanai.entity.CostSource.ESTIMATE
+                            : ru.shturmanai.entity.CostSource.ESTIMATE);
                 }
                 point.setOrderIndex(orderIndex++);
-                point.setSource(PointSource.AI);
+                point.setSource(selectionMode == ru.shturmanai.entity.SelectionMode.SERVER_RULES
+                        ? PointSource.SERVER : PointSource.AI);
                 point.setConfidence(validPoint.confidence());
                 points.add(point);
             }
             routePointRepository.saveAll(points);
         }
+        // ГТ-038: правка маршрута увеличивает общую версию в той же транзакции
+        trip.touchRoute();
         budgetRecalculator.recalculate(trip.getId(), false);
         boolean partial = !route.problems().isEmpty();
+        List<String> warnings = new ArrayList<>(route.warnings());
+        if (selectionMode == ru.shturmanai.entity.SelectionMode.SERVER_RULES) {
+            warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети (ГТ-065)");
+        }
         job.setStatus(partial ? AiJobStatus.PARTIAL : AiJobStatus.SUCCEEDED);
-        job.setWarnings(jsonMapper.writeValueAsString(route.warnings()));
+        job.setWarnings(jsonMapper.writeValueAsString(warnings));
         job.setErrorMessage(partial ? truncate(String.join("; ", route.problems())) : null);
         job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
 

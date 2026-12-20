@@ -47,6 +47,8 @@ public class PlaceSearchService {
     private final RoutePointRepository routePointRepository;
     private final DgisCatalogClient catalogClient;
     private final BudgetRecalculator budgetRecalculator;
+    private final ru.shturmanai.service.quota.QuotaService quotaService;
+    private final ru.shturmanai.service.SwitchService switchService;
     private final int placesPerMinute;
     private final int photosLimit;
 
@@ -58,19 +60,26 @@ public class PlaceSearchService {
                               RoutePointRepository routePointRepository,
                               DgisCatalogClient catalogClient,
                               BudgetRecalculator budgetRecalculator,
-                              @Value("${app.rate-limit.places-per-minute:30}") int placesPerMinute,
+                              ru.shturmanai.service.quota.QuotaService quotaService,
+                              ru.shturmanai.service.SwitchService switchService,
+                              @Value("${app.rate-limit.places-per-minute:10}") int placesPerMinute,
                               @Value("${app.places.photos-limit:6}") int photosLimit) {
         this.tripService = tripService;
         this.dayPlanRepository = dayPlanRepository;
         this.routePointRepository = routePointRepository;
         this.catalogClient = catalogClient;
         this.budgetRecalculator = budgetRecalculator;
+        this.quotaService = quotaService;
+        this.switchService = switchService;
         this.placesPerMinute = placesPerMinute;
         this.photosLimit = photosLimit;
     }
 
     /** Поиск мест вокруг города поездки. */
     public List<PlaceResponse> search(Long userId, Long tripId, String query) {
+        // Аварийный выключатель и квота поиска: 10 за минуту, 100 за сутки (НФТ-046)
+        switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.PLACES);
+        quotaService.consumeSearch(userId);
         Trip trip = tripService.getOwned(userId, tripId);
         String trimmed = query == null ? "" : query.trim();
         if (trimmed.length() < MIN_QUERY_LENGTH || trimmed.length() > MAX_QUERY_LENGTH) {

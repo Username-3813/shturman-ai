@@ -12,7 +12,9 @@ import ru.shturmanai.entity.PointSource;
 import ru.shturmanai.entity.PointType;
 import ru.shturmanai.entity.RoutePoint;
 import ru.shturmanai.entity.Trip;
+import ru.shturmanai.exception.BadRequestException;
 import ru.shturmanai.exception.BusinessRuleException;
+import ru.shturmanai.exception.ForbiddenException;
 import ru.shturmanai.exception.NotFoundException;
 import ru.shturmanai.repository.ChatMessageRepository;
 import ru.shturmanai.repository.DayPlanRepository;
@@ -117,6 +119,12 @@ public class ChatStore {
                 chatDays);
     }
 
+    /**
+     * Сохраняет ответ ИИ. Изменения маршрута по ТЗ 5.0 (0.6) не применяются
+     * сразу: они сохраняются как предложение с базовой версией маршрута.
+     * Владелец применяет предложение отдельным запросом при совпадении версии
+     * (КА-033) или отклоняет его.
+     */
     @Transactional
     public ChatMessage saveAiReply(Long tripId, Long dayPlanId, ChatResponse response) {
         Trip trip = tripRepository.findByIdForUpdate(tripId)
@@ -125,11 +133,13 @@ public class ChatStore {
         List<ChatResponse.PointChange> changes = response.changes() == null ? List.of() : response.changes();
         Map<String, Object> metadata = null;
         if (!changes.isEmpty()) {
-            if (!trip.getStatus().isRouteEditable()) {
-                throw new BusinessRuleException(
-                        "Статус поездки изменился, изменения маршрута не применены");
-            }
-            metadata = applyChanges(tripId, dayPlanId, changes);
+            metadata = new LinkedHashMap<>();
+            metadata.put("proposal", Map.of(
+                    "type", "POINT_CHANGES",
+                    "status", "PENDING",
+                    "baseRouteVersion", trip.getVersion(),
+                    "changesCount", changes.size()));
+            metadata.put("changes", changes);
         }
 
         String reply = response.reply() == null ? "" : response.reply().trim();
@@ -142,6 +152,95 @@ public class ChatStore {
             message.setMetadata(jsonMapper.writeValueAsString(metadata));
         }
         return chatMessageRepository.saveAndFlush(message);
+    }
+
+    /**
+     * Применяет предложение из ответа ИИ (0.6, ФТ-100, КА-033): проверяет
+     * владельца, статус предложения и совпадение версии маршрута. При
+     * расхождении — ROUTE_CHANGED, маршрут остаётся без изменений.
+     */
+    @Transactional
+    public Map<String, Object> applyProposal(Long userId, Long tripId, Long messageId, Long expectedVersion) {
+        Trip trip = tripRepository.findByIdForUpdate(tripId)
+                .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        if (!trip.getOwnerId().equals(userId)) {
+            throw new ForbiddenException("Применять предложения может только владелец поездки");
+        }
+        ChatMessage message = chatMessageRepository.findById(messageId)
+                .filter(m -> m.getTripId().equals(tripId))
+                .orElseThrow(() -> new NotFoundException("Сообщение не найдено"));
+        Map<String, Object> metadata = readMetadata(message);
+        Map<String, Object> proposal = metadata == null ? null
+                : (Map<String, Object>) metadata.get("proposal");
+        if (proposal == null || !"POINT_CHANGES".equals(String.valueOf(proposal.get("type")))) {
+            throw new BadRequestException("В этом сообщении нет предложения изменения маршрута");
+        }
+        if (!"PENDING".equals(String.valueOf(proposal.get("status")))) {
+            throw new BusinessRuleException("Предложение уже обработано");
+        }
+
+        // Согласие по актуальной версии: база предложения и ожидание владельца
+        Object baseObj = proposal.get("baseRouteVersion");
+        long baseVersion = baseObj instanceof Number n ? n.longValue() : -1;
+        if (expectedVersion == null) expectedVersion = baseVersion;
+        if (baseVersion != trip.getVersion() || expectedVersion != trip.getVersion()) {
+            throw new ru.shturmanai.exception.RouteChangedException(
+                    "Версия маршрута изменилась: предложение устарело. Запроси изменение снова");
+        }
+        if (!trip.getStatus().isRouteEditable()) {
+            throw new BusinessRuleException("Статус поездки изменился, маршрут редактировать нельзя");
+        }
+
+        List<ChatResponse.PointChange> changes = metadata.get("changes") == null
+                ? List.of()
+                : jsonMapper.convertValue(metadata.get("changes"),
+                        new tools.jackson.core.type.TypeReference<List<ChatResponse.PointChange>>() {
+                        });
+        Map<String, Object> applied = applyChanges(tripId, dayPlanIdOf(message), changes);
+        // ГТ-038: правка маршрута увеличивает общую версию
+        trip.touchRoute();
+
+        proposal.put("status", "APPLIED");
+        metadata.put("appliedResult", applied == null ? Map.of() : applied);
+        message.setMetadata(jsonMapper.writeValueAsString(metadata));
+        chatMessageRepository.saveAndFlush(message);
+        return applied == null ? Map.of() : applied;
+    }
+
+    /** Отклоняет предложение: маршрут не меняется (0.6). */
+    @Transactional
+    public void rejectProposal(Long userId, Long tripId, Long messageId) {
+        Trip trip = tripRepository.findById(tripId)
+                .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        if (!trip.getOwnerId().equals(userId)) {
+            throw new ForbiddenException("Отклонять предложения может только владелец поездки");
+        }
+        ChatMessage message = chatMessageRepository.findById(messageId)
+                .filter(m -> m.getTripId().equals(tripId))
+                .orElseThrow(() -> new NotFoundException("Сообщение не найдено"));
+        Map<String, Object> metadata = readMetadata(message);
+        Map<String, Object> proposal = metadata == null ? null
+                : (Map<String, Object>) metadata.get("proposal");
+        if (proposal == null) {
+            throw new BadRequestException("В этом сообщении нет предложения изменения маршрута");
+        }
+        if (!"PENDING".equals(String.valueOf(proposal.get("status")))) {
+            throw new BusinessRuleException("Предложение уже обработано");
+        }
+        proposal.put("status", "REJECTED");
+        message.setMetadata(jsonMapper.writeValueAsString(metadata));
+        chatMessageRepository.saveAndFlush(message);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readMetadata(ChatMessage message) {
+        if (message.getMetadata() == null || message.getMetadata().isBlank()) return null;
+        return jsonMapper.readValue(message.getMetadata(), new tools.jackson.core.type.TypeReference<Map<String, Object>>() {
+        });
+    }
+
+    private Long dayPlanIdOf(ChatMessage message) {
+        return message.getDayPlanId();
     }
 
     private Map<String, Object> applyChanges(Long tripId, Long dayPlanId, List<ChatResponse.PointChange> changes) {

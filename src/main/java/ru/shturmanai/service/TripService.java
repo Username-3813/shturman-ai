@@ -49,24 +49,36 @@ public class TripService {
         CANCELED, Set.of(ARCHIVED),
         ARCHIVED, Set.of());
 
+    private static final int TRIP_LIMIT_DEFAULT = 5;
+    private static final int MIN_DAYS = 1;
+    private static final int MAX_DAYS = 14;
+
     private final TripRepository tripRepository;
     private final DayPlanRepository dayPlanRepository;
     private final GeocodingClient geocodingClient;
     private final BudgetRecalculator budgetRecalculator;
+    private final TripAccessService accessService;
+    private final SettingsService settingsService;
 
     public TripService(TripRepository tripRepository,
                     DayPlanRepository dayPlanRepository,
                     GeocodingClient geocodingClient,
-                    BudgetRecalculator budgetRecalculator) {
+                    BudgetRecalculator budgetRecalculator,
+                    TripAccessService accessService,
+                    SettingsService settingsService) {
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
         this.geocodingClient = geocodingClient;
         this.budgetRecalculator = budgetRecalculator;
+        this.accessService = accessService;
+        this.settingsService = settingsService;
     }
 
     @Transactional
     public Trip create(Long userId, CreateTripRequest request) {
         validateDates(request.startDate(), request.endDate());
+        validateDuration(request.startDate(), request.endDate());
+        validateTripLimit(userId);
         GeocodeResult geo = geocodingClient.geocode(request.city());
 
         Trip trip = new Trip();
@@ -79,10 +91,38 @@ public class TripService {
         trip.setStartDate(request.startDate());
         trip.setEndDate(request.endDate());
         trip.setBudget(request.budget());
-        trip.setPeopleCount(request.peopleCount());
+        // Состав группы: взрослые и дети по отдельности (ФТ-065, ГТ-054)
+        int adults = request.adultsCount() != null ? request.adultsCount() : request.peopleCount();
+        int children = request.childrenCount() != null ? request.childrenCount() : 0;
+        trip.setAdultsCount(adults);
+        trip.setChildrenCount(children);
+        trip.normalizeGroup();
+        trip.setCurrency(request.currency() == null ? "RUB" : request.currency().trim().toUpperCase(java.util.Locale.ROOT));
+        trip.setPace(request.pace() == null ? ru.shturmanai.ai.Pace.MODERATE : request.pace().normalized());
+        trip.setTransportPreference(request.transportPreference());
+        trip.setPaceSettings(request.paceSettings());
         trip.setInterests(cleanInterests(request.interests()));
         trip.setStatus(TripStatus.DRAFT);
         return tripRepository.save(trip);
+    }
+
+    /** Продолжительность поездки 1–14 дней (ФТ-006, V5-02). */
+    private void validateDuration(LocalDate startDate, LocalDate endDate) {
+        long days = java.time.temporal.ChronoUnit.DAYS.between(startDate, endDate) + 1;
+        if (days < MIN_DAYS || days > MAX_DAYS) {
+            throw new BadRequestException(
+                    "Продолжительность поездки должна быть от " + MIN_DAYS + " до " + MAX_DAYS + " дней, сейчас: " + days);
+        }
+    }
+
+    /** Лимит активных поездок (ФТ-008): по умолчанию 5 в статусах DRAFT, PLANNING, READY, ACTIVE. */
+    private void validateTripLimit(Long userId) {
+        long limit = settingsService.getInt("app.trips.max-active", TRIP_LIMIT_DEFAULT);
+        long active = tripRepository.countByOwnerIdAndStatusIn(userId, EDITABLE_STATUSES);
+        if (active >= limit) {
+            throw new ru.shturmanai.exception.ConflictException(
+                    "Достигнут лимит активных поездок (" + limit + "). Заверши или удали одну из них");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -97,16 +137,16 @@ public class TripService {
         return tripRepository.findByOwnerId(userId, PageRequest.of(page, size, order));
     }
 
+    /** Просмотр: владелец или участник (0.7); посторонний получает 404 (НФТ-027). */
     @Transactional(readOnly = true)
     public Trip getOwned(Long userId, Long tripId) {
-        return tripRepository.findById(tripId)
-                .filter(trip -> trip.getOwnerId().equals(userId))
-                .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        return accessService.readable(userId, tripId);
     }
 
+    /** Изменение маршрута: только владелец в редактируемом статусе (0.7, НФТ-001). */
     @Transactional(readOnly = true)
     public Trip getOwnedEditable(Long userId, Long tripId) {
-        Trip trip = getOwned(userId, tripId);
+        Trip trip = accessService.editable(userId, tripId);
         if (!EDITABLE_STATUSES.contains(trip.getStatus())) {
             throw new BusinessRuleException(
                     "В статусе " + trip.getStatus() + " маршрут редактировать нельзя");
@@ -121,6 +161,9 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
     boolean hasChanges = request.title() != null || request.city() != null
             || request.startDate() != null || request.endDate() != null
             || request.budget() != null || request.peopleCount() != null
+            || request.adultsCount() != null || request.childrenCount() != null
+            || request.currency() != null || request.pace() != null
+            || request.transportPreference() != null || request.paceSettings() != null
             || request.interests() != null || request.status() != null;
     if (!hasChanges) {
         throw new BadRequestException("Укажи хотя бы одно поле для изменения");
@@ -154,6 +197,7 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
     LocalDate startDate = request.startDate() != null ? request.startDate() : trip.getStartDate();
     LocalDate endDate = request.endDate() != null ? request.endDate() : trip.getEndDate();
     validateDates(startDate, endDate);
+    validateDuration(startDate, endDate);
     adjustDays(trip, startDate, endDate);
     trip.setStartDate(startDate);
     trip.setEndDate(endDate);
@@ -161,8 +205,30 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
     if (request.budget() != null) {
         trip.setBudget(request.budget());
     }
-    if (request.peopleCount() != null) {
+    // Изменение состава группы требует пересчёта бюджета (ФТ-068, ГТ-054)
+    if (request.adultsCount() != null && request.adultsCount() >= 1) {
+        trip.setAdultsCount(request.adultsCount());
+    }
+    if (request.childrenCount() != null && request.childrenCount() >= 0) {
+        trip.setChildrenCount(request.childrenCount());
+    }
+    if (request.adultsCount() != null || request.childrenCount() != null) {
+        trip.normalizeGroup();
+    } else if (request.peopleCount() != null) {
         trip.setPeopleCount(request.peopleCount());
+    }
+    if (request.currency() != null && !request.currency().isBlank()) {
+        trip.setCurrency(request.currency().trim().toUpperCase(java.util.Locale.ROOT));
+    }
+    if (request.pace() != null) {
+        trip.setPace(request.pace().normalized());
+        trip.touchRoute();
+    }
+    if (request.transportPreference() != null) {
+        trip.setTransportPreference(request.transportPreference());
+    }
+    if (request.paceSettings() != null) {
+        trip.setPaceSettings(request.paceSettings());
     }
     if (request.interests() != null) {
         trip.setInterests(cleanInterests(request.interests()));
@@ -172,7 +238,8 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
     }
 
     Trip saved = tripRepository.saveAndFlush(trip);
-    if (request.budget() != null || request.peopleCount() != null) {
+    if (request.budget() != null || request.adultsCount() != null || request.childrenCount() != null
+            || request.peopleCount() != null) {
         budgetRecalculator.recalculate(saved.getId(), false);
     }
     return saved;

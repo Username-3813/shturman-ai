@@ -93,6 +93,23 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, List.of());
     }
 
+    @ExceptionHandler(ru.shturmanai.exception.QuotaExceededException.class)
+    public ResponseEntity<ErrorResponse> handleQuota(ru.shturmanai.exception.QuotaExceededException ex,
+                                                     HttpServletRequest request) {
+        long retryAfter = Math.max(1, (ex.getResetAtUtc().toEpochMilli()
+                - System.currentTimeMillis() + 999) / 1000);
+        ErrorResponse body = build(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage(), request, List.of()).getBody();
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(retryAfter))
+                .body(body);
+    }
+
+    @ExceptionHandler(ru.shturmanai.exception.RouteChangedException.class)
+    public ResponseEntity<ErrorResponse> handleRouteChanged(ru.shturmanai.exception.RouteChangedException ex,
+                                                            HttpServletRequest request) {
+        return build(HttpStatus.CONFLICT, ex.getMessage(), request, List.of());
+    }
+
     @ExceptionHandler(TooManyRequestsException.class)
     public ResponseEntity<ErrorResponse> handleTooManyRequests(TooManyRequestsException ex,
                                                             HttpServletRequest request) {

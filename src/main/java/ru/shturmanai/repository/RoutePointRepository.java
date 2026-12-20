@@ -16,6 +16,10 @@ public interface RoutePointRepository extends JpaRepository<RoutePoint, Long> {
 
     List<RoutePoint> findByDayPlanIdInOrderByOrderIndex(Collection<Long> dayPlanIds);
 
+    @org.springframework.data.jpa.repository.Query("select p from RoutePoint p join DayPlan d on p.dayPlanId = d.id "
+            + "where d.tripId = :tripId order by d.dayNumber asc, p.orderIndex asc")
+    List<RoutePoint> findByDayPlanTripIdOrderByOrder(@org.springframework.data.repository.query.Param("tripId") Long tripId);
+
     Optional<RoutePoint> findByIdAndDayPlanId(Long id, Long dayPlanId);
 
     @Query("select coalesce(max(p.orderIndex), 0) from RoutePoint p where p.dayPlanId = :dayPlanId")

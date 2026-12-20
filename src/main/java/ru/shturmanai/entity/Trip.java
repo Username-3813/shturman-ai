@@ -17,6 +17,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import ru.shturmanai.ai.Pace;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -57,6 +59,71 @@ public class Trip {
 
     @Column(name = "people_count", nullable = false)
     private int peopleCount = 1;
+
+    // ===== Параметры ТЗ 5.0 (раздел 12.2) =====
+
+    /** Количество взрослых (ФТ-065, ГТ-054). */
+    @Column(name = "adults_count", nullable = false)
+    private int adultsCount = 1;
+
+    /** Количество детей (ФТ-065, ГТ-054). */
+    @Column(name = "children_count", nullable = false)
+    private int childrenCount = 0;
+
+    /** Код валюты, MVP — RUB (ФТ-007). */
+    @Column(nullable = false, length = 3)
+    private String currency = "RUB";
+
+    /** Режим темпа: SLOW, MODERATE, INTENSE, INDIVIDUAL (0.4, ГТ-050). */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private Pace pace = Pace.MODERATE;
+
+    /** Предпочтительный транспорт (ФТ-011): WALK, PUBLIC_TRANSPORT, TAXI, CARSHARING или сочетание. */
+    @Column(name = "transport_preference", length = 20)
+    private String transportPreference;
+
+    /** Настройки индивидуального темпа (0.4): JSON PacePolicy.IndividualSettings. */
+    @Column(name = "pace_settings", columnDefinition = "TEXT")
+    private String paceSettings;
+
+    /** Состояние бюджета по порогам 0.5: GREEN, YELLOW, ORANGE, RED. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "budget_state", length = 20)
+    private BudgetState budgetState;
+
+    /** Момент подтверждения владельцем превышения в диапазоне ORANGE (0.5, V5-05). */
+    @Column(name = "budget_confirmed_at")
+    private LocalDateTime budgetConfirmedAt;
+
+    /** Пересчитывает peopleCount из состава группы (взрослые + дети). */
+    public void normalizeGroup() {
+        if (adultsCount < 1) adultsCount = 1;
+        if (childrenCount < 0) childrenCount = 0;
+        this.peopleCount = adultsCount + childrenCount;
+    }
+
+    /** Фиксирует правку маршрута: увеличивает общую версию в той же транзакции (ГТ-038). */
+    public void touchRoute() {
+        this.updatedAt = LocalDateTime.now(ZoneOffset.UTC);
+    }
+
+    public int getAdultsCount() { return adultsCount; }
+    public void setAdultsCount(int adultsCount) { this.adultsCount = adultsCount; }
+    public int getChildrenCount() { return childrenCount; }
+    public void setChildrenCount(int childrenCount) { this.childrenCount = childrenCount; }
+    public String getCurrency() { return currency; }
+    public void setCurrency(String currency) { this.currency = currency; }
+    public Pace getPace() { return pace; }
+    public void setPace(Pace pace) { this.pace = pace; }
+    public String getTransportPreference() { return transportPreference; }
+    public void setTransportPreference(String transportPreference) { this.transportPreference = transportPreference; }
+    public String getPaceSettings() { return paceSettings; }
+    public void setPaceSettings(String paceSettings) { this.paceSettings = paceSettings; }
+    public BudgetState getBudgetState() { return budgetState; }
+    public void setBudgetState(BudgetState budgetState) { this.budgetState = budgetState; }
+    public LocalDateTime getBudgetConfirmedAt() { return budgetConfirmedAt; }
+    public void setBudgetConfirmedAt(LocalDateTime budgetConfirmedAt) { this.budgetConfirmedAt = budgetConfirmedAt; }
 
     @Convert(converter = StringListConverter.class)
     @Column(columnDefinition = "TEXT")

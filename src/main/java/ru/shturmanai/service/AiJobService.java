@@ -1,20 +1,25 @@
 package ru.shturmanai.service;
 
 import ru.shturmanai.ai.Pace;
+import ru.shturmanai.ai.PacePolicy;
 import ru.shturmanai.ai.RouteGenerationRequest;
 import ru.shturmanai.ai.RoutePreferences;
 import ru.shturmanai.dto.request.GenerateItineraryRequest;
 import ru.shturmanai.entity.AiGenerationJob;
 import ru.shturmanai.entity.AiJobStatus;
+import ru.shturmanai.entity.JobType;
 import ru.shturmanai.entity.Trip;
 import ru.shturmanai.entity.TripStatus;
 import ru.shturmanai.exception.ConflictException;
+import ru.shturmanai.exception.RouteChangedException;
 import ru.shturmanai.exception.NotFoundException;
 import ru.shturmanai.integration.weather.WeatherClient;
 import ru.shturmanai.integration.weather.WeatherForecast;
 import ru.shturmanai.repository.AiGenerationJobRepository;
 import ru.shturmanai.repository.DayPlanRepository;
 import ru.shturmanai.repository.TripRepository;
+import ru.shturmanai.service.quota.QuotaService;
+import ru.shturmanai.service.quota.QuotaType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -39,6 +44,7 @@ public class AiJobService {
     private final DayPlanRepository dayPlanRepository;
     private final TripService tripService;
     private final WeatherClient weatherClient;
+    private final QuotaService quotaService;
     private final JsonMapper jsonMapper;
 
     public AiJobService(AiGenerationJobRepository jobRepository,
@@ -46,12 +52,14 @@ public class AiJobService {
                         DayPlanRepository dayPlanRepository,
                         TripService tripService,
                         WeatherClient weatherClient,
+                        QuotaService quotaService,
                         JsonMapper jsonMapper) {
         this.jobRepository = jobRepository;
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
         this.tripService = tripService;
         this.weatherClient = weatherClient;
+        this.quotaService = quotaService;
         this.jsonMapper = jsonMapper;
     }
 
@@ -62,32 +70,62 @@ public class AiJobService {
 
         if (jobRepository.existsByTripIdAndStatusIn(tripId, ACTIVE))
             throw new ConflictException("Генерация маршрута уже выполняется");
+
         boolean regenerate = request != null && Boolean.TRUE.equals(request.regenerate());
         if (!regenerate && dayPlanRepository.existsByTripId(tripId))
             throw new ConflictException("Маршрут уже существует. Чтобы заменить его, укажи regenerate равный true");
 
-        Pace pace = Pace.NORMAL;
-        boolean withChildren = false;
+        // Согласие на изменение (0.6, ГТ-039, КА-033): повторная генерация требует
+        // подтверждения актуальной версии маршрута. Устаревшая версия — ROUTE_CHANGED.
+        if (regenerate && request.expectedRouteVersion() != null
+                && !request.expectedRouteVersion().equals(trip.getVersion())) {
+            throw new RouteChangedException(
+                    "Версия маршрута изменилась (ожидалась " + request.expectedRouteVersion()
+                            + ", актуальная " + trip.getVersion() + "). Обнови данные и подтверди снова");
+        }
+
+        // Раздельные квоты (0.9, V5-09): полная генерация 2 за сутки без резерва,
+        // частичное перестроение 5 за сутки и 20 за месяц с резервом в даты поездки.
+        JobType jobType = regenerate ? JobType.PARTIAL : JobType.FULL;
+        QuotaType quotaType = regenerate ? QuotaType.PARTIAL_REBUILD : QuotaType.FULL_GENERATION;
+        boolean reserveAllowed = regenerate && reserveActive(trip);
+        quotaService.consumeWithReserve(userId, quotaType, reserveAllowed);
+
+        Pace pace = trip.getPace() == null ? Pace.MODERATE : trip.getPace();
+        boolean withChildren = trip.getChildrenCount() > 0;
         int maxWalkingKm = 10;
         if (request != null && request.preferences() != null) {
             GenerateItineraryRequest.PreferencesRequest prefs = request.preferences();
             if (prefs.pace() != null) pace = prefs.pace();
-            withChildren = Boolean.TRUE.equals(prefs.withChildren());
             if (prefs.maxDailyWalkingKm() != null) maxWalkingKm = prefs.maxDailyWalkingKm();
         }
 
         RouteGenerationRequest aiRequest = new RouteGenerationRequest(
                 trip.getId(), trip.getCity(), trip.getCityLatitude(), trip.getCityLongitude(),
                 trip.getCityTimezone(), trip.getStartDate(), trip.getEndDate(),
-                trip.getBudget(), trip.getPeopleCount(), trip.getInterests(),
-                new RoutePreferences(pace, withChildren, maxWalkingKm), regenerate, fetchWeather(trip));
+                trip.getBudget(), trip.getPeopleCount(), trip.getAdultsCount(), trip.getChildrenCount(),
+                trip.getCurrency(), trip.getInterests(),
+                new RoutePreferences(pace, withChildren, maxWalkingKm, trip.getTransportPreference(),
+                        PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
+                regenerate, fetchWeather(trip));
 
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
         job.setStatus(AiJobStatus.PENDING);
+        job.setJobType(jobType);
+        // ГТ-038: фиксируем версию маршрута до внешних вызовов
+        job.setExpectedRouteVersion(trip.getVersion());
         job.setRequestPayload(jsonMapper.writeValueAsString(aiRequest));
         if (trip.getStatus() == TripStatus.DRAFT) trip.setStatus(TripStatus.PLANNING);
         return jobRepository.saveAndFlush(job);
+    }
+
+    /** Резерв путешественника (0.9): календарь поездки определяет право на резерв. */
+    private boolean reserveActive(Trip trip) {
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        boolean coversToday = !today.isBefore(trip.getStartDate()) && !today.isAfter(trip.getEndDate());
+        return coversToday && trip.getStatus() != TripStatus.ARCHIVED
+                && trip.getStatus() != TripStatus.CANCELED;
     }
 
     @Transactional(readOnly = true)
@@ -114,6 +152,8 @@ public class AiJobService {
 
     @Transactional
     public void fail(Long jobId, String message) { fail(jobId, message, null); }
+
+    public void failWithReason(Long jobId, String reason, String rawResponse) { fail(jobId, reason, rawResponse); }
 
     @Transactional
     public void fail(Long jobId, String message, String rawResponse) {

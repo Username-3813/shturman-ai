@@ -15,5 +15,7 @@ public interface AiGenerationJobRepository extends JpaRepository<AiGenerationJob
 
     Optional<AiGenerationJob> findFirstByTripIdAndStatusInOrderByIdDesc(Long tripId, Collection<AiJobStatus> statuses);
 
+    long countByStatus(AiJobStatus status);
+
     List<AiGenerationJob> findByStatusInAndCreatedAtBefore(Collection<AiJobStatus> statuses, LocalDateTime threshold);
 }

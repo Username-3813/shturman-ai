@@ -15,6 +15,8 @@ public record JobResponse(
         @Schema(description = "PENDING, RUNNING, SUCCEEDED, PARTIAL или FAILED") String status,
         @Schema(description = "Проблемы или причина неудачи") String errorMessage,
         @Schema(description = "Предупреждения о маршруте") List<String> warnings,
+        @Schema(description = "Тип задачи: FULL или PARTIAL") String jobType,
+        @Schema(description = "Режим подбора: AI или SERVER_RULES") String selectionMode,
         Instant createdAt,
         Instant startedAt,
         Instant finishedAt
@@ -26,6 +28,8 @@ public record JobResponse(
                 job.getStatus().name(),
                 job.getErrorMessage(),
                 warnings,
+                job.getJobType() == null ? "FULL" : job.getJobType().name(),
+                job.getSelectionMode() == null ? null : job.getSelectionMode().name(),
                 toInstant(job.getCreatedAt()),
                 toInstant(job.getStartedAt()),
                 toInstant(job.getFinishedAt()));

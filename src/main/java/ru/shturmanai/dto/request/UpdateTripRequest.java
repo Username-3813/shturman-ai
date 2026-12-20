@@ -41,6 +41,31 @@ public record UpdateTripRequest(
         @Max(value = 20, message = "должно быть не больше 20")
         Integer peopleCount,
 
+        @Schema(description = "Новое количество взрослых, от 1 (ТЗ 0.3)", example = "2")
+        @Min(value = 1, message = "должно быть не меньше 1")
+        @Max(value = 20, message = "должно быть не больше 20")
+        Integer adultsCount,
+
+        @Schema(description = "Новое количество детей, от 0 (ТЗ 0.3)", example = "1")
+        @Min(value = 0, message = "должно быть не меньше 0")
+        @Max(value = 20, message = "должно быть не больше 20")
+        Integer childrenCount,
+
+        @Schema(description = "Новый код валюты, MVP — RUB (ФТ-007)", example = "RUB")
+        @Size(min = 3, max = 3, message = "трёхбуквенный код валюты")
+        String currency,
+
+        @Schema(description = "Новый темп: SLOW, MODERATE, INTENSE, INDIVIDUAL (ТЗ 0.4)", example = "SLOW")
+        ru.shturmanai.ai.Pace pace,
+
+        @Schema(description = "Предпочтительный транспорт: WALK, PUBLIC_TRANSPORT, TAXI, CARSHARING, COMBINED", example = "WALK")
+        @jakarta.validation.constraints.Pattern(regexp = "WALK|PUBLIC_TRANSPORT|TAXI|CARSHARING|COMBINED",
+                message = "допустимы WALK, PUBLIC_TRANSPORT, TAXI, CARSHARING, COMBINED")
+        String transportPreference,
+
+        @Schema(description = "Настройки индивидуального темпа (0.4): maxPointsPerDay 1–14, bufferMinutes 0–60, maxTransferMinutes 5–120")
+        String paceSettings,
+
         @Schema(description = "Новый список интересов. Пустой список очищает интересы", example = "[\"музеи\"]")
         @Size(max = 20, message = "не больше 20 интересов")
         List<@NotBlank(message = "интерес не должен быть пустым")

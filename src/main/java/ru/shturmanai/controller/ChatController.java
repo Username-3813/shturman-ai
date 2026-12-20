@@ -19,6 +19,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import io.swagger.v3.oas.annotations.media.Schema;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -66,7 +68,55 @@ public class ChatController {
     public ResponseEntity<ChatExchangeResponse> send(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
             @PathVariable Long tripId,
+            @Parameter(description = "Ключ идемпотентности (UUID), обязателен (НФТ-017)")
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody SendChatMessageRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(chatService.send(authUser.id(), tripId, request));
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(chatService.send(authUser.id(), tripId, request, idempotencyKey));
+    }
+
+    @PostMapping("/proposals/{messageId}/apply")
+    @Operation(summary = "Применение предложения ИИ",
+            description = "Только владелец. Применяет изменение маршрута при совпадении версии (ТЗ 0.6, КА-033). "
+                    + "При устаревшей версии вернётся 409 ROUTE_CHANGED, маршрут не изменится")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Предложение применено"),
+            @ApiResponse(responseCode = "400", description = "В сообщении нет предложения"),
+            @ApiResponse(responseCode = "403", description = "Доступно только владельцу"),
+            @ApiResponse(responseCode = "404", description = "Сообщение не найдено"),
+            @ApiResponse(responseCode = "409", description = "Версия маршрута изменилась (ROUTE_CHANGED)")
+    })
+    public ResponseEntity<java.util.Map<String, Object>> applyProposal(
+            @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
+            @PathVariable Long tripId,
+            @PathVariable Long messageId,
+            @RequestBody(required = false) ApplyProposalRequest request) {
+        java.util.Map<String, Object> result = chatService.applyProposal(
+                authUser.id(), tripId, messageId,
+                request == null ? null : request.expectedRouteVersion());
+        return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/proposals/{messageId}/reject")
+    @Operation(summary = "Отклонение предложения ИИ",
+            description = "Только владелец. Маршрут остаётся без изменений (ТЗ 0.6)")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Предложение отклонено"),
+            @ApiResponse(responseCode = "400", description = "В сообщении нет предложения"),
+            @ApiResponse(responseCode = "403", description = "Доступно только владельцу")
+    })
+    public ResponseEntity<Void> rejectProposal(
+            @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
+            @PathVariable Long tripId,
+            @PathVariable Long messageId) {
+        chatService.rejectProposal(authUser.id(), tripId, messageId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @Schema(description = "Подтверждение предложения ИИ с ожидаемой версией маршрута")
+    public record ApplyProposalRequest(
+            @Schema(description = "Ожидаемая версия маршрута (КА-033)")
+            Long expectedRouteVersion
+    ) {
     }
 }

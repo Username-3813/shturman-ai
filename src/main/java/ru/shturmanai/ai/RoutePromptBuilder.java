@@ -90,7 +90,7 @@ public class RoutePromptBuilder {
             - Для первой точки дня транспортFromPrevious не указывай (null).
             - Если бюджет невелик — выбирай бесплатные прогулки, недорогие кафе и общественный транспорт вместо такси.
             - Все названия и описания на русском языке.
-            - Темп поездки определяет количество точек в день: SLOW = 3-4, NORMAL = 4-6, FAST = 6-8.
+            - Темп поездки определяет количество основных точек в день: SLOW = 3-5, MODERATE = 5-7, INTENSE = 7-10, INDIVIDUAL = задано пользователем в контексте.
             - У КАЖДОЙ точки должны быть реальные координаты этого места, а не координаты центра города.""";
 
     public String systemPrompt() { return SYSTEM_PROMPT; }
@@ -107,8 +107,10 @@ public class RoutePromptBuilder {
         sb.append("Таймзона: ").append(request.timezone()).append('\n');
         sb.append("Даты поездки: ").append(request.startDate()).append(" — ").append(request.endDate())
                 .append(" (").append(days).append(" дн.)\n");
-        sb.append("Бюджет на всю группу: ").append(money(request.budget())).append(" ₽\n");
-        sb.append("Людей: ").append(request.peopleCount()).append('\n');
+        sb.append("Бюджет на всю группу: ").append(money(request.budget())).append(' ').append(request.currency() == null ? "₽" : request.currency()).append("\n");
+        sb.append("Состав группы: ").append(request.adultsCount()).append(" взрослых");
+        if (request.childrenCount() > 0) sb.append(" и ").append(request.childrenCount()).append(" детей");
+        sb.append(" (всего ").append(request.peopleCount()).append(")\n");
         sb.append("Бюджет в день на человека (ориентир): ").append(money(dailyBudget)).append(" ₽\n");
 
         if (request.interests() != null && !request.interests().isEmpty()) {
@@ -117,9 +119,11 @@ public class RoutePromptBuilder {
             sb.append("Интересы: общие (музеи, прогулки, местная кухня)\n");
         }
 
-        RoutePreferences prefs = request.preferences();
+        this.prefs = request.preferences();
+        RoutePreferences prefs = this.prefs;
         if (prefs != null) {
             if (prefs.pace() != null) sb.append("Темп: ").append(paceLabel(prefs.pace())).append('\n');
+            if (prefs.transportPreference() != null) sb.append("Предпочтительный транспорт: ").append(transportLabel(prefs.transportPreference())).append('\n');
             if (prefs.withChildren()) sb.append("Особенность: поездка с детьми, делай дневной план щадящим\n");
             if (prefs.maxDailyWalkingKm() > 0) sb.append("Лимит ходьбы: ").append(prefs.maxDailyWalkingKm()).append(" км в день\n");
         }
@@ -153,13 +157,31 @@ public class RoutePromptBuilder {
         }
     }
 
+    /** Подписи четырёх режимов темпа (ТЗ 0.4, ГТ-050). */
     private String paceLabel(Pace pace) {
-        return switch (pace) {
-            case SLOW -> "спокойный (4-5 точки в день)";
-            case FAST -> "насыщенный (6+ точек в день)";
-            default -> "обычный (5-6 точек в день)";
+        return switch (pace.normalized()) {
+            case SLOW -> "спокойный (3-5 основных мест в день)";
+            case MODERATE -> "умеренный (5-7 основных мест в день)";
+            case INTENSE -> "насыщенный (7-10 основных мест в день)";
+            case INDIVIDUAL -> prefs != null && prefs.pacePolicy() != null
+                    ? "индивидуальный (до " + prefs.pacePolicy().maxPointsPerDay() + " мест в день)"
+                    : "индивидуальный";
+            default -> "умеренный (5-7 основных мест в день)";
         };
     }
+
+    private String transportLabel(String preference) {
+        return switch (preference == null ? "" : preference) {
+            case "WALK" -> "пешком";
+            case "PUBLIC_TRANSPORT" -> "общественный транспорт";
+            case "TAXI" -> "такси";
+            case "CARSHARING" -> "каршеринг";
+            case "COMBINED" -> "сочетание способов";
+            default -> preference;
+        };
+    }
+
+    private RoutePreferences prefs;
     private String money(BigDecimal v) { return v.setScale(0, RoundingMode.HALF_UP).toPlainString(); }
     private String fmt(BigDecimal v) { return v.setScale(6, RoundingMode.HALF_UP).toPlainString(); }
 }

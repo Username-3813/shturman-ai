@@ -45,6 +45,8 @@ public class PackingService {
     private final WeatherClient weatherClient;
     private final AiClient aiClient;
     private final long timeoutSeconds;
+    private final ru.shturmanai.service.quota.QuotaService quotaService;
+    private final ru.shturmanai.service.SwitchService switchService;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public PackingService(TripService tripService,
@@ -52,7 +54,11 @@ public class PackingService {
                           DayWeatherRepository dayWeatherRepository,
                           WeatherClient weatherClient,
                           AiClient aiClient,
-                          @Value("${app.ai.chat-timeout-seconds}") long timeoutSeconds) {
+                          @Value("${app.ai.chat-timeout-seconds}") long timeoutSeconds,
+                          ru.shturmanai.service.quota.QuotaService quotaService,
+                          ru.shturmanai.service.SwitchService switchService) {
+        this.quotaService = quotaService;
+        this.switchService = switchService;
         this.tripService = tripService;
         this.packingItemRepository = packingItemRepository;
         this.dayWeatherRepository = dayWeatherRepository;
@@ -119,6 +125,9 @@ public class PackingService {
      */
     @Transactional
     public PackingListResponse generate(Long userId, Long tripId, GeneratePackingListRequest request) {
+        // Квота списка вещей: 3 за сутки (НФТ-046); ИИ должен быть включён
+        quotaService.consume(userId, ru.shturmanai.service.quota.QuotaType.PACKING);
+        switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.AI);
         Trip trip = tripService.getOwnedEditable(userId, tripId);
         boolean withChildren = request != null && Boolean.TRUE.equals(request.withChildren());
 

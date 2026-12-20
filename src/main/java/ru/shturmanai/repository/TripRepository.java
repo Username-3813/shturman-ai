@@ -15,7 +15,12 @@ import org.springframework.data.repository.query.Param;
 
 public interface TripRepository extends JpaRepository<Trip, Long> {
 
+    long countByOwnerIdAndStatusIn(Long ownerId, java.util.Set<ru.shturmanai.entity.TripStatus> statuses);
+
+
     Page<Trip> findByOwnerId(Long ownerId, Pageable pageable);
+
+    java.util.List<Trip> findByOwnerId(Long ownerId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
 @Query("select t from Trip t where t.id = :id")

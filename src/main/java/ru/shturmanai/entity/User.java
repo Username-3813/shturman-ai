@@ -35,6 +35,10 @@ public class User {
     @Column(nullable = false, length = 20)
     private Role role = Role.USER;
 
+    /** Секрет TOTP для OPS-доступа (НФТ-007); base32, выдаётся вручную. */
+    @Column(name = "ops_totp_secret", length = 64)
+    private String opsTotpSecret;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -92,6 +96,9 @@ public class User {
     public void setRole(Role role) {
         this.role = role;
     }
+
+    public String getOpsTotpSecret() { return opsTotpSecret; }
+    public void setOpsTotpSecret(String opsTotpSecret) { this.opsTotpSecret = opsTotpSecret; }
 
     public LocalDateTime getCreatedAt() {
         return createdAt;

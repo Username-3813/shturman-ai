@@ -23,19 +23,28 @@ public class ExportService {
     private final ExportStore exportStore;
     private final ExportRunner exportRunner;
     private final PdfExportRenderer renderer;
+    private final ru.shturmanai.service.quota.QuotaService quotaService;
+    private final ru.shturmanai.service.SwitchService switchService;
 
     public ExportService(TripService tripService,
                          ExportStore exportStore,
                          ExportRunner exportRunner,
-                         PdfExportRenderer renderer) {
+                         PdfExportRenderer renderer,
+                         ru.shturmanai.service.quota.QuotaService quotaService,
+                         ru.shturmanai.service.SwitchService switchService) {
         this.tripService = tripService;
         this.exportStore = exportStore;
         this.exportRunner = exportRunner;
         this.renderer = renderer;
+        this.quotaService = quotaService;
+        this.switchService = switchService;
     }
 
     public ExportFile startPdf(Long userId, Long tripId) {
         tripService.getOwned(userId, tripId);
+        // Квота экспорта PDF: 10 за сутки (НФТ-046) и аварийный выключатель
+        quotaService.consume(userId, ru.shturmanai.service.quota.QuotaType.PDF_EXPORT);
+        switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.EXPORT_PDF);
         ExportFile file = exportStore.createPending(userId, tripId);
         try {
             exportRunner.run(file.getId());

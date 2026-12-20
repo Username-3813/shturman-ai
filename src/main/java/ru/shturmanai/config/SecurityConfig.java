@@ -22,7 +22,8 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                JwtService jwtService,
-                                               RestSecurityErrorHandler errorHandler) throws Exception {
+                                               RestSecurityErrorHandler errorHandler,
+                                               ru.shturmanai.security.OpsAccessFilter opsAccessFilter) throws Exception {
     http
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session -> session
@@ -51,7 +52,9 @@ public class SecurityConfig {
                         "/api/v1/config").permitAll()
                     .anyRequest().authenticated())
             .addFilterBefore(new JwtAuthenticationFilter(jwtService),
-                    UsernamePasswordAuthenticationFilter.class);
+                    UsernamePasswordAuthenticationFilter.class)
+            // OPS-контур (НФТ-007): allowlist IP + обязательный TOTP после JWT-фильтра
+            .addFilterAfter(opsAccessFilter, UsernamePasswordAuthenticationFilter.class);
     return http.build();
 }
 

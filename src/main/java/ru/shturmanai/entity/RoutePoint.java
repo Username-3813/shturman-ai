@@ -74,6 +74,20 @@ public class RoutePoint {
     @Column(name = "cost_estimate", nullable = false, precision = 12, scale = 2)
     private BigDecimal costEstimate = BigDecimal.ZERO;
 
+    /** Источник стоимости посещения (8.2, ФТ-048, КА-025). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cost_source", nullable = false, length = 20)
+    private CostSource costSource = CostSource.ESTIMATE;
+
+    /** Валюта стоимости посещения (ФТ-007: хранится с явным кодом валюты). */
+    @Column(nullable = false, length = 3)
+    private String currency = "RUB";
+
+    /** Источник стоимости переезда (ФТ-048: TARIFF, ESTIMATE или MANUAL). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "transport_cost_source", length = 20)
+    private CostSource transportCostSource;
+
     @Column(name = "order_index", nullable = false)
     private int orderIndex;
 
@@ -232,6 +246,13 @@ public class RoutePoint {
     public void setCostEstimate(BigDecimal costEstimate) {
         this.costEstimate = costEstimate;
     }
+
+    public CostSource getCostSource() { return costSource; }
+    public void setCostSource(CostSource costSource) { this.costSource = costSource; }
+    public String getCurrency() { return currency; }
+    public void setCurrency(String currency) { this.currency = currency; }
+    public CostSource getTransportCostSource() { return transportCostSource; }
+    public void setTransportCostSource(CostSource transportCostSource) { this.transportCostSource = transportCostSource; }
 
     public int getOrderIndex() {
         return orderIndex;

@@ -40,6 +40,24 @@ public class AiGenerationJob {
     @Column(columnDefinition = "TEXT")
     private String warnings;
 
+    /** Тип задачи: FULL или PARTIAL (ТЗ 12.12, 0.9). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "job_type", nullable = false, length = 20)
+    private JobType jobType = JobType.FULL;
+
+    /** Режим подбора мест: AI или SERVER_RULES (ГТ-065). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "selection_mode", length = 20)
+    private SelectionMode selectionMode;
+
+    /** Версия маршрута на момент запуска; при расхождении на применении — ROUTE_CHANGED (ГТ-039). */
+    @Column(name = "expected_route_version")
+    private Long expectedRouteVersion;
+
+    /** Корреляционный идентификатор запроса (НФТ-038). */
+    @Column(name = "correlation_id", length = 64)
+    private String correlationId;
+
     @Column(name = "started_at")
     private LocalDateTime startedAt;
 
@@ -69,6 +87,15 @@ public class AiGenerationJob {
     public void setTripId(Long tripId) {
         this.tripId = tripId;
     }
+
+    public JobType getJobType() { return jobType; }
+    public void setJobType(JobType jobType) { this.jobType = jobType; }
+    public SelectionMode getSelectionMode() { return selectionMode; }
+    public void setSelectionMode(SelectionMode selectionMode) { this.selectionMode = selectionMode; }
+    public Long getExpectedRouteVersion() { return expectedRouteVersion; }
+    public void setExpectedRouteVersion(Long expectedRouteVersion) { this.expectedRouteVersion = expectedRouteVersion; }
+    public String getCorrelationId() { return correlationId; }
+    public void setCorrelationId(String correlationId) { this.correlationId = correlationId; }
 
     public AiJobStatus getStatus() {
         return status;

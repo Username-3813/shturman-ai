@@ -1,5 +1,6 @@
 package ru.shturmanai.service;
 
+import org.junit.jupiter.api.BeforeEach;
 import ru.shturmanai.dto.request.CreateTripRequest;
 import ru.shturmanai.dto.request.UpdateTripRequest;
 import ru.shturmanai.entity.Trip;
@@ -37,8 +38,36 @@ class TripServiceTest {
     @Mock private DayPlanRepository dayPlanRepository;
     @Mock private GeocodingClient geocodingClient;
     @Mock private BudgetRecalculator budgetRecalculator;
+    @Mock private ru.shturmanai.service.TripAccessService accessService;
+    @Mock private ru.shturmanai.service.SettingsService settingsService;
 
-    @InjectMocks private TripService tripService;
+    private TripService tripService;
+
+    @BeforeEach
+    void initService() {
+        tripService = new TripService(tripRepository, dayPlanRepository, geocodingClient,
+                budgetRecalculator, accessService, settingsService);
+        org.mockito.Mockito.lenient().when(accessService.readable(org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong()))
+                .thenAnswer(inv -> {
+                    Trip t = tripRepository.findById(inv.getArgument(1)).orElse(null);
+                    if (t == null || !t.getOwnerId().equals(inv.getArgument(0))) {
+                        throw new NotFoundException("Поездка не найдена");
+                    }
+                    return t;
+                });
+        org.mockito.Mockito.lenient().when(accessService.editable(org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong()))
+                .thenAnswer(inv -> {
+                    Trip t = tripRepository.findById(inv.getArgument(1)).orElse(null);
+                    if (t == null || !t.getOwnerId().equals(inv.getArgument(0))) {
+                        throw new NotFoundException("Поездка не найдена");
+                    }
+                    return t;
+                });
+        org.mockito.Mockito.lenient().when(settingsService.getInt(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyInt())).thenAnswer(inv -> inv.getArgument(1));
+    }
 
     private GeocodeResult kazanGeo() {
         return new GeocodeResult("Казань", new BigDecimal("55.796289"), new BigDecimal("49.108795"), "Europe/Moscow");
@@ -67,9 +96,8 @@ class TripServiceTest {
     void createsDraft() {
         when(geocodingClient.geocode("Казань")).thenReturn(kazanGeo());
         when(tripRepository.save(any())).thenAnswer(inv -> { Trip t = inv.getArgument(0); t.setId(1L); return t; });
-        CreateTripRequest req = new CreateTripRequest("Выходные", "Казань",
-                LocalDate.of(2026, 10, 10), LocalDate.of(2026, 10, 12),
-                new BigDecimal("30000"), 2, List.of("история"));
+        CreateTripRequest req = new CreateTripRequest("Выходные", "Казань", LocalDate.of(2026, 10, 10), LocalDate.of(2026, 10, 12),
+                new BigDecimal("30000"), 2, 2, 0, "RUB", null, null, null, List.of("история"));
         Trip result = tripService.create(7L, req);
         assertThat(result.getStatus()).isEqualTo(TripStatus.DRAFT);
         assertThat(result.getInterests()).containsExactly("история");
@@ -78,9 +106,8 @@ class TripServiceTest {
     @Test
     @DisplayName("бросает BadRequest если endDate раньше startDate")
     void endDateBeforeStart() {
-        CreateTripRequest req = new CreateTripRequest("Поездка", "Казань",
-                LocalDate.of(2026, 10, 12), LocalDate.of(2026, 10, 10),
-                new BigDecimal("30000"), 1, List.of());
+        CreateTripRequest req = new CreateTripRequest("Поездка", "Казань", LocalDate.of(2026, 10, 12), LocalDate.of(2026, 10, 10),
+                new BigDecimal("30000"), 1, 1, 0, "RUB", null, null, null, List.of());
         assertThatThrownBy(() -> tripService.create(7L, req))
                 .isInstanceOf(BadRequestException.class).hasMessageContaining("окончания");
     }
@@ -91,7 +118,7 @@ class TripServiceTest {
         Trip trip = newTrip(1L, TripStatus.READY, 0L);
         when(tripRepository.findById(1L)).thenReturn(Optional.of(trip));
         when(tripRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
-        UpdateTripRequest req = new UpdateTripRequest(null, null, null, null, null, null, null, TripStatus.ACTIVE, 0L);
+        UpdateTripRequest req = new UpdateTripRequest(null, null, null, null, null, null, null, null, null, null, null, null, null, TripStatus.ACTIVE, 0L);
         assertThat(tripService.update(7L, 1L, req).getStatus()).isEqualTo(TripStatus.ACTIVE);
     }
 
@@ -100,7 +127,7 @@ class TripServiceTest {
     void draftToActiveForbidden() {
         Trip trip = newTrip(1L, TripStatus.DRAFT, 0L);
         when(tripRepository.findById(1L)).thenReturn(Optional.of(trip));
-        UpdateTripRequest req = new UpdateTripRequest(null, null, null, null, null, null, null, TripStatus.ACTIVE, 0L);
+        UpdateTripRequest req = new UpdateTripRequest(null, null, null, null, null, null, null, null, null, null, null, null, null, TripStatus.ACTIVE, 0L);
         assertThatThrownBy(() -> tripService.update(7L, 1L, req))
                 .isInstanceOf(BusinessRuleException.class).hasMessageContaining("Недопустимый переход");
     }
@@ -110,7 +137,7 @@ class TripServiceTest {
     void staleVersion() {
         Trip trip = newTrip(1L, TripStatus.READY, 5L);
         when(tripRepository.findById(1L)).thenReturn(Optional.of(trip));
-        UpdateTripRequest req = new UpdateTripRequest("Новое", null, null, null, null, null, null, null, 4L);
+        UpdateTripRequest req = new UpdateTripRequest("Новое", null, null, null, null, null, null, null, null, null, null, null, null, null, 4L);
         assertThatThrownBy(() -> tripService.update(7L, 1L, req))
                 .isInstanceOf(ConflictException.class);
     }

@@ -12,6 +12,9 @@ public record GenerateItineraryRequest(
         @Schema(description = "Заменить существующий маршрут. По умолчанию false", example = "false")
         Boolean regenerate,
 
+        @Schema(description = "Ожидаемая версия маршрута. Обязательна при regenerate=true для подтверждения актуальной версии (ТЗ 0.6, ГТ-039)", example = "4")
+        Long expectedRouteVersion,
+
         @Valid
         PreferencesRequest preferences
 ) {
@@ -19,7 +22,7 @@ public record GenerateItineraryRequest(
     @Schema(description = "Пожелания к маршруту")
     public record PreferencesRequest(
 
-            @Schema(description = "Темп: SLOW, NORMAL, FAST. По умолчанию NORMAL", example = "NORMAL")
+            @Schema(description = "Темп: SLOW, MODERATE, INTENSE, INDIVIDUAL. По умолчанию берётся из поездки", example = "SLOW")
             Pace pace,
 
             @Schema(description = "Поездка с детьми. По умолчанию false", example = "false")

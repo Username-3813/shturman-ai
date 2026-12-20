@@ -45,6 +45,8 @@ class PlaceSearchServiceTest {
     @Mock private RoutePointRepository routePointRepository;
     @Mock private DgisCatalogClient catalogClient;
     @Mock private BudgetRecalculator budgetRecalculator;
+    @Mock private ru.shturmanai.service.quota.QuotaService quotaService;
+    @Mock private ru.shturmanai.service.SwitchService switchService;
 
     private PlaceSearchService service;
 
@@ -53,7 +55,7 @@ class PlaceSearchServiceTest {
     @BeforeEach
     void setUp() {
         service = new PlaceSearchService(tripService, dayPlanRepository, routePointRepository,
-                catalogClient, budgetRecalculator, 30, 6);
+                catalogClient, budgetRecalculator, quotaService, switchService, 10, 6);
         trip = new Trip();
         trip.setId(1L);
         trip.setOwnerId(7L);
@@ -246,7 +248,7 @@ class PlaceSearchServiceTest {
     @DisplayName("rate limit: при лимите 1 запрос/мин второй запрос → TooManyRequestsException")
     void rateLimitsSearch() {
         PlaceSearchService strict = new PlaceSearchService(tripService, dayPlanRepository,
-                routePointRepository, catalogClient, budgetRecalculator, 1, 6);
+                routePointRepository, catalogClient, budgetRecalculator, quotaService, switchService, 1, 6);
         when(tripService.getOwned(7L, 1L)).thenReturn(trip);
         when(tripService.getOwned(7L, 2L)).thenReturn(trip);
         when(catalogClient.search(anyString(), any(), any())).thenReturn(List.of());

@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -52,10 +53,12 @@ public class ItineraryController {
     public ResponseEntity<GenerateJobResponse> generate(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
             @PathVariable Long tripId,
+            @Parameter(description = "Ключ идемпотентности (UUID), обязателен (НФТ-017): повтор возвращает ту же задачу без списания квоты")
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody(required = false) GenerateItineraryRequest request) {
-        AiGenerationJob job = itineraryService.startGeneration(authUser.id(), tripId, request);
+        AiGenerationJob job = itineraryService.startGeneration(authUser.id(), tripId, request, idempotencyKey);
         return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(new GenerateJobResponse(job.getId(), job.getStatus().name(), job.getTripId()));
+                .body(GenerateJobResponse.from(job, aiJobService.warningsOf(job)));
     }
 
     @GetMapping("/itinerary/jobs/{jobId}")
