@@ -1,0 +1,72 @@
+name: shturman-ai-dev
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: shturman_dev
+      POSTGRES_PASSWORD: ${SHTURMAN_DEV_DB_PASSWORD:?Run scripts/dev.ps1 first}
+      POSTGRES_INITDB_ARGS: --encoding=UTF8
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "shturman_dev"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+  app:
+    image: eclipse-temurin:21-jre-jammy
+    init: true
+    user: "1000:1000"
+    working_dir: /tmp
+    command: ["java", "-Xmx768m", "-jar", "/opt/shturman.jar"]
+    volumes:
+      - type: bind
+        source: ./target/shturman-ai-0.0.1-SNAPSHOT.jar
+        target: /opt/shturman.jar
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [private, web]
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      PORT: "8080"
+      PUBLIC_BASE_URL: http://127.0.0.1:18080
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: shturman_dev
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${SHTURMAN_DEV_DB_PASSWORD:?Missing dev password}
+      JWT_SECRET: ${SHTURMAN_DEV_JWT_SECRET:?Missing dev secret}
+      JWT_ACCESS_TTL_MINUTES: "30"
+      JWT_REFRESH_TTL_DAYS: "7"
+      DGIS_API_KEY: local-placeholder
+      DGIS_MAP_API_KEY: ""
+      GEOCODER_CONNECT_TIMEOUT_SECONDS: "3"
+      GEOCODER_READ_TIMEOUT_SECONDS: "5"
+      WEATHER_CONNECT_TIMEOUT_SECONDS: "3"
+      WEATHER_READ_TIMEOUT_SECONDS: "5"
+      AI_BASE_URL: http://127.0.0.1:1/v1
+      AI_API_KEY: local-placeholder
+      AI_MODEL: local-disabled
+      AI_TEMPERATURE: "0.2"
+      AI_MAX_TOKENS: "2048"
+      AI_MAX_RETRIES: "0"
+      AI_CONNECT_TIMEOUT_SECONDS: "3"
+      AI_READ_TIMEOUT_SECONDS: "5"
+      AI_JOB_TIMEOUT_SECONDS: "120"
+      AI_CHAT_TIMEOUT_SECONDS: "30"
+      EXPORT_DIR: /tmp/exports
+      LOGGING_LEVEL_ORG_HIBERNATE_SQL: WARN
+      LOGGING_LEVEL_RU_SHTURMANAI: INFO
+networks:
+  private:
+    internal: true
+  web: {}
+volumes:
+  db: {}

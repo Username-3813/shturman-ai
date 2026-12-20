@@ -2,6 +2,8 @@ package ru.shturmanai.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.IdClass;
 import jakarta.persistence.Table;
@@ -27,6 +29,7 @@ public class UsageCounter {
     public enum PeriodType { MINUTE, DAY, MONTH }
 
     @Id
+    @Enumerated(EnumType.STRING)
     @Column(name = "scope", nullable = false, length = 20)
     private Scope scope;
 
@@ -35,6 +38,7 @@ public class UsageCounter {
     private Long subjectId;
 
     @Id
+    @Enumerated(EnumType.STRING)
     @Column(name = "period_type", nullable = false, length = 10)
     private PeriodType periodType;
 

@@ -1,6 +1,8 @@
 package ru.shturmanai.entity;
 
 import jakarta.persistence.Column;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -71,6 +73,7 @@ public class Trip {
     private int childrenCount = 0;
 
     /** Код валюты, MVP — RUB (ФТ-007). */
+    @JdbcTypeCode(SqlTypes.CHAR)
     @Column(nullable = false, length = 3)
     private String currency = "RUB";
 

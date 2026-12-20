@@ -1,6 +1,5 @@
 package ru.shturmanai.security;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import ru.shturmanai.entity.User;
 import ru.shturmanai.repository.UserRepository;
@@ -39,8 +38,8 @@ public class OpsAccessFilter extends OncePerRequestFilter {
 
     public OpsAccessFilter(TotpService totpService,
                            UserRepository userRepository,
-                           @Value("${app.ops.ip-allowlist:127.0.0.1/32}") String allowlist,
-                           @Value("${app.ops.totp-required:true}") boolean totpRequired) {
+                           String allowlist,
+                           boolean totpRequired) {
         this.totpService = totpService;
         this.userRepository = userRepository;
         this.allowlist = List.of(allowlist.split(","));

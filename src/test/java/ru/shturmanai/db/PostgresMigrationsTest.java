@@ -2,6 +2,12 @@ package ru.shturmanai.db;
 
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.flywaydb.core.Flyway;
+import org.hibernate.cfg.Configuration;
+import jakarta.persistence.Entity;
+import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
+import org.springframework.core.type.filter.AnnotationTypeFilter;
+import ru.shturmanai.entity.UsageCounter;
+import java.time.LocalDate;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -139,6 +145,55 @@ class PostgresMigrationsTest {
             assertTrue(rs.next());
             assertEquals("YES", rs.getString(1));
             assertTrue(rs.getBoolean(2));
+        }
+    }
+
+    private Configuration validatedSchema(String schema) {
+        flyway(schema).migrate();
+        Configuration config = new Configuration();
+        config.getProperties().put("hibernate.connection.datasource", postgres.getPostgresDatabase());
+        config.setProperty("hibernate.default_schema", schema);
+        config.setProperty("hibernate.hbm2ddl.auto", "validate");
+        return config;
+    }
+
+    @Test
+    void hibernateValidatesAllEntitiesAfterFlyway() throws ClassNotFoundException {
+        Configuration config = validatedSchema("m_test_entities");
+        var scanner = new ClassPathScanningCandidateComponentProvider(false);
+        scanner.addIncludeFilter(new AnnotationTypeFilter(Entity.class));
+        var entities = scanner.findCandidateComponents("ru.shturmanai.entity");
+        assertTrue(entities.size() >= 22, "Проверка должна включать все 22 исходные сущности");
+        for (var entity : entities) {
+            config.addAnnotatedClass(Class.forName(entity.getBeanClassName()));
+        }
+        try (var factory = config.buildSessionFactory()) {
+            assertEquals(entities.size(), factory.getMetamodel().getEntities().size());
+        }
+    }
+
+    @Test
+    void usageCounterStoresEnumNamesAndLoadsByCompositeKey() throws Exception {
+        Configuration config = validatedSchema("m_test_counter");
+        config.addAnnotatedClass(UsageCounter.class);
+        var date = LocalDate.of(2027, 1, 10);
+        var scope = UsageCounter.Scope.USER;
+        var period = UsageCounter.PeriodType.DAY;
+        var key = new UsageCounter.Pk(scope, 42L, period, date, "TEST");
+        try (var factory = config.buildSessionFactory()) {
+            factory.inTransaction(session -> {
+                session.persist(new UsageCounter(scope, 42L, period, date, "TEST", 2));
+            });
+            try (Connection c = postgres.getPostgresDatabase().getConnection();
+                 Statement st = c.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT scope, period_type FROM m_test_counter.usage_counters")) {
+                assertTrue(rs.next());
+                assertEquals("USER", rs.getString(1));
+                assertEquals("DAY", rs.getString(2));
+            }
+            try (var session = factory.openSession()) {
+                assertEquals(2, session.find(UsageCounter.class, key).getValue());
+            }
         }
     }
 }

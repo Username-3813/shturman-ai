@@ -1,5 +1,6 @@
 package ru.shturmanai.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -8,6 +9,9 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
+import ru.shturmanai.repository.UserRepository;
+import ru.shturmanai.security.OpsAccessFilter;
+import ru.shturmanai.security.TotpService;
 import ru.shturmanai.security.JwtAuthenticationFilter;
 import ru.shturmanai.security.JwtService;
 import ru.shturmanai.security.RestSecurityErrorHandler;
@@ -23,7 +27,12 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                JwtService jwtService,
                                                RestSecurityErrorHandler errorHandler,
-                                               ru.shturmanai.security.OpsAccessFilter opsAccessFilter) throws Exception {
+                                               TotpService totpService,
+                                               UserRepository users,
+                                               @Value("${app.ops.ip-allowlist:127.0.0.1/32}") String allowlist,
+                                               @Value("${app.ops.totp-required:true}") boolean totpRequired) throws Exception {
+    // Только внутри Spring Security, без второй регистрации в контейнере сервлетов.
+    var opsAccessFilter = new OpsAccessFilter(totpService, users, allowlist, totpRequired);
     http
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session -> session

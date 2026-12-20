@@ -3,6 +3,8 @@ package ru.shturmanai.entity;
 import ru.shturmanai.ai.TransportMode;
 
 import jakarta.persistence.Column;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -80,6 +82,7 @@ public class RoutePoint {
     private CostSource costSource = CostSource.ESTIMATE;
 
     /** Валюта стоимости посещения (ФТ-007: хранится с явным кодом валюты). */
+    @JdbcTypeCode(SqlTypes.CHAR)
     @Column(nullable = false, length = 3)
     private String currency = "RUB";
 
