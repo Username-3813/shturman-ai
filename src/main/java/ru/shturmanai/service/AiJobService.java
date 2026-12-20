@@ -123,10 +123,13 @@ public class AiJobService {
         job.setTripId(tripId);
         job.setStatus(AiJobStatus.PENDING);
         job.setJobType(jobType);
-        // ГТ-038: фиксируем версию маршрута до внешних вызовов
-        job.setExpectedRouteVersion(trip.getVersion());
         job.setRequestPayload(jsonMapper.writeValueAsString(aiRequest));
-        if (trip.getStatus() == TripStatus.DRAFT) trip.setStatus(TripStatus.PLANNING);
+        if (trip.getStatus() == TripStatus.DRAFT) {
+            trip.setStatus(TripStatus.PLANNING);
+            // Сохраняем переход до чтения @Version в той же транзакции.
+            tripRepository.flush();
+        }
+        job.setExpectedRouteVersion(trip.getVersion());
         return jobRepository.saveAndFlush(job);
     }
 
