@@ -49,7 +49,7 @@ public class MyLimitsService {
         this.displayTimezone = displayTimezone;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public MyLimitsResponse limits(Long userId) {
         boolean reserveActive = reserveActive(userId);
         List<MyLimitsResponse.QuotaStateResponse> quotas = new ArrayList<>();
@@ -72,7 +72,7 @@ public class MyLimitsService {
                 quotaService.resetLocal(displayTimezone),
                 quotaService.nextDayResetUtc().toString(),
                 reserveActive,
-                List.copyOf(quotas));
+                List.copyOf(quotas), quotaService.generationState(userId));
     }
 
     /** Резерв активен: поездка покрывает сегодня и не завершена (0.9). */

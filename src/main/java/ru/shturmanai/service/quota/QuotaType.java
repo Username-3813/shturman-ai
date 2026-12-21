@@ -10,6 +10,9 @@ public enum QuotaType {
     /** Полная генерация: 2 за сутки, без месячного ограничения. */
     FULL_GENERATION("full-generation-per-day", false, true),
 
+    /** Уникальные принятые полные запуски, независимо от результата. */
+    FULL_GENERATION_ATTEMPTS("full-generation-attempts-per-day", false, false),
+
     /** Частичное перестроение: 5 за сутки и 20 за месяц, резерв 2 за сутки. */
     PARTIAL_REBUILD("partial-rebuild-per-day", "partial-rebuild-per-month", true, true),
 
@@ -94,6 +97,7 @@ public enum QuotaType {
     public String label() {
         return switch (this) {
             case FULL_GENERATION -> "Полная генерация";
+            case FULL_GENERATION_ATTEMPTS -> "Попытки полной генерации";
             case PARTIAL_REBUILD -> "Частичное перестроение";
             case AI_CHAT -> "AI-чат";
             case GROUP_CHAT -> "Общий чат группы";

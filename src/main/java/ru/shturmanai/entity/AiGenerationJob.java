@@ -61,7 +61,7 @@ public class AiGenerationJob {
     @Column(name = "correlation_id", length = 64)
     private String correlationId;
 
-    /** Счётчик, зарезервированный на время ожидания. После первого захвата расход считается начатым. */
+    /** Резерв квоты результата до атомарного применения либо завершения без результата. */
     @Column(name = "reserved_quota_day")
     private LocalDate reservedQuotaDay;
 

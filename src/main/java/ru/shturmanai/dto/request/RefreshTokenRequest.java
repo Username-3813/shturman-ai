@@ -8,6 +8,7 @@ public record RefreshTokenRequest(
 
         @Schema(description = "Refresh-токен, полученный при входе")
         @NotBlank(message = "не должен быть пустым")
+        @jakarta.validation.constraints.Size(max = 256)
         String refreshToken
 ) {
 }

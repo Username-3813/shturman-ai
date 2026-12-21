@@ -175,9 +175,7 @@ public class AiJobService {
         }
         job.setStatus(AiJobStatus.RUNNING);
         job.setStartedAt(now());
-        // Резерв превращается в расход, повторный worker именно эту задачу не захватит.
-        job.setReservedQuotaDay(null);
-        job.setReservedQuotaUserId(null);
+        // Резерв сохраняется до применения результата или завершения без результата.
         return Optional.of(new ClaimedJob(job.getId(), job.getRequestPayload(), trip.getOwnerId()));
     }
 
@@ -245,17 +243,31 @@ public class AiJobService {
     }
 
     private void finishFailed(AiGenerationJob job, Trip trip, String message, String rawResponse) {
-        if (job.getStatus() == AiJobStatus.PENDING && job.getReservedQuotaDay() != null) {
-            quotaService.releaseFullGeneration(job.getReservedQuotaUserId(), job.getReservedQuotaDay());
-            job.setReservedQuotaDay(null);
-            job.setReservedQuotaUserId(null);
-        }
+        releaseResultReservation(job);
         job.setStatus(AiJobStatus.FAILED);
         String reason = message == null ? "Ошибка генерации" : message;
         job.setErrorMessage(reason.length() > MAX_ERROR_LENGTH ? reason.substring(0, MAX_ERROR_LENGTH) : reason);
         if (rawResponse != null) job.setResponsePayload(rawResponse);
         job.setFinishedAt(now());
         if (trip != null && trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
+    }
+
+    /** Вызывается под блокировкой строки job в транзакции завершения. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void releaseResultReservation(AiGenerationJob job) {
+        if (job.getReservedQuotaDay() == null) return;
+        quotaService.releaseFullGeneration(job.getReservedQuotaUserId(), job.getReservedQuotaDay());
+        job.setReservedQuotaDay(null);
+        job.setReservedQuotaUserId(null);
+    }
+
+    /** Применённый результат учитывается в периоде принятия, повтор не создаёт расход. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void completeResultReservation(AiGenerationJob job) {
+        if (job.getReservedQuotaDay() == null) return;
+        quotaService.completeFullGeneration(job.getReservedQuotaUserId(), job.getReservedQuotaDay());
+        job.setReservedQuotaDay(null);
+        job.setReservedQuotaUserId(null);
     }
 
     private static LocalDateTime now() { return LocalDateTime.now(ZoneOffset.UTC); }

@@ -10,6 +10,7 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 import ru.shturmanai.repository.UserRepository;
+import ru.shturmanai.repository.RefreshTokenRepository;
 import ru.shturmanai.security.OpsAccessFilter;
 import ru.shturmanai.security.ClientIpResolver;
 import ru.shturmanai.security.TotpService;
@@ -29,7 +30,7 @@ public class SecurityConfig {
                                                JwtService jwtService,
                                                RestSecurityErrorHandler errorHandler,
                                                TotpService totpService,
-                                               UserRepository users, ClientIpResolver ipResolver,
+                                               UserRepository users, RefreshTokenRepository sessions, ClientIpResolver ipResolver,
                                                @Value("${app.ops.ip-allowlist:127.0.0.1/32}") String allowlist,
                                                @Value("${app.ops.totp-required:true}") boolean totpRequired) throws Exception {
     // Только внутри Spring Security, без второй регистрации в контейнере сервлетов.
@@ -42,7 +43,7 @@ public class SecurityConfig {
                     .authenticationEntryPoint(errorHandler)
                     .accessDeniedHandler(errorHandler))
             .authorizeHttpRequests(auth -> auth
-                    .requestMatchers("/api/v1/auth/email/**", "/api/v1/auth/risk/**").authenticated()
+                    .requestMatchers("/api/v1/auth/email/**", "/api/v1/auth/risk/**", "/api/v1/auth/logout-all").authenticated()
                     .requestMatchers(
                         "/",
                         "/index.html",
@@ -62,7 +63,7 @@ public class SecurityConfig {
                         "/api/v1/share/**",
                         "/api/v1/config").permitAll()
                     .anyRequest().authenticated())
-            .addFilterBefore(new JwtAuthenticationFilter(jwtService),
+            .addFilterBefore(new JwtAuthenticationFilter(jwtService, users, sessions),
                     UsernamePasswordAuthenticationFilter.class)
             // OPS-контур (НФТ-007): allowlist IP + обязательный TOTP после JWT-фильтра
             .addFilterAfter(opsAccessFilter, UsernamePasswordAuthenticationFilter.class);

@@ -134,6 +134,13 @@ public class OpsService {
             budgetLock.acquire();
             authLock.acquire();
         }
+        if (key.equals("app.quotas.full-generation-per-day") || key.equals("app.quotas.full-generation-attempts-per-day")) {
+            try {
+                int n = Integer.parseInt(value.trim());
+                if (n <= 0 || n > 10000 || reason == null || reason.isBlank() || reason.length() > 500)
+                    throw new NumberFormatException();
+            } catch (RuntimeException e) { throw new BadRequestException("Укажи допустимый положительный лимит и причину"); }
+        }
         AppSetting setting = settingRepository.findByKey(key).orElseGet(() -> {
             AppSetting fresh = new AppSetting();
             fresh.setKey(key);

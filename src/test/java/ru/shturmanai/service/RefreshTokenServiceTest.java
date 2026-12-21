@@ -2,7 +2,7 @@ package ru.shturmanai.service;
 
 import ru.shturmanai.entity.RefreshToken;
 import ru.shturmanai.entity.User;
-import ru.shturmanai.exception.UnauthorizedException;
+import ru.shturmanai.repository.UserRepository;
 import ru.shturmanai.repository.RefreshTokenRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,23 +14,28 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class RefreshTokenServiceTest {
 
     @Mock private RefreshTokenRepository repository;
+    @Mock private UserRepository users;
+    @Mock private AuditService audit;
     private RefreshTokenService service;
     private User user;
 
     @BeforeEach
     void setUp() {
-        service = new RefreshTokenService(repository, 30);
+        service = new RefreshTokenService(repository, users, audit, 30, 90);
         user = new User();
         user.setId(7L);
     }
@@ -39,29 +44,59 @@ class RefreshTokenServiceTest {
     void createStoresHashNotRaw() {
         ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
         when(repository.save(captor.capture())).thenAnswer(inv -> inv.getArgument(0));
-        String raw = service.create(user);
+        var issued = service.create(user);
+        String raw = issued.rawToken();
         assertThat(raw).isNotBlank();
         assertThat(captor.getValue().getTokenHash()).isNotEqualTo(raw);
         assertThat(captor.getValue().getTokenHash()).hasSize(64);
+        assertThat(captor.getValue().getFamilyId()).isEqualTo(issued.familyId());
+        assertThat(captor.getValue().getExpiresAt()).isBefore(captor.getValue().getFamilyExpiresAt());
     }
 
-    @Test
-    void consumeReturnsUserAndRevokes() {
-        String raw = "raw-token";
+    private RefreshToken oldToken(String raw) {
         RefreshToken token = new RefreshToken();
         token.setUser(user);
         token.setTokenHash(sha256(raw));
+        token.setFamilyId(UUID.randomUUID());
         token.setRevoked(false);
-        token.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(10));
+        var now = LocalDateTime.now(ZoneOffset.UTC);
+        token.setExpiresAt(now.plusDays(5));
+        token.setFamilyExpiresAt(now.plusDays(5));
+        when(repository.findUserIdByTokenHash(sha256(raw))).thenReturn(Optional.of(7L));
+        when(users.findByIdForAuthUpdate(7L)).thenReturn(Optional.of(user));
         when(repository.findByTokenHash(sha256(raw))).thenReturn(Optional.of(token));
-        assertThat(service.consume(raw)).isEqualTo(user);
-        assertThat(token.isRevoked()).isTrue();
+        return token;
     }
 
     @Test
-    void consumeUnknownToken() {
-        when(repository.findByTokenHash(any())).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service.consume("unknown")).isInstanceOf(UnauthorizedException.class);
+    void rotateReturnsUserRevokesOldAndPreservesAbsoluteExpiry() {
+        var old = oldToken("raw-token");
+        var rotation = service.rotate("raw-token").orElseThrow();
+        assertThat(rotation.user()).isEqualTo(user);
+        assertThat(rotation.issued().familyId()).isEqualTo(old.getFamilyId());
+        assertThat(old.isRevoked()).isTrue();
+        assertThat(old.getRotatedAt()).isNotNull();
+        var captor = ArgumentCaptor.forClass(RefreshToken.class);
+        verify(repository).save(captor.capture());
+        assertThat(captor.getValue().getFamilyExpiresAt()).isEqualTo(old.getFamilyExpiresAt());
+        assertThat(captor.getValue().getExpiresAt()).isEqualTo(old.getFamilyExpiresAt());
+    }
+
+    @Test
+    void rotateUnknownToken() {
+        when(repository.findUserIdByTokenHash(any())).thenReturn(Optional.empty());
+        assertThat(service.rotate("unknown")).isEmpty();
+    }
+
+    @Test
+    void replayRevokesFamilyWithoutIssuingAnotherToken() {
+        var old = oldToken("reused");
+        old.setRevoked(true);
+        old.setRotatedAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1));
+        assertThat(service.rotate("reused")).isEmpty();
+        verify(repository).revokeFamily(7L, old.getFamilyId());
+        verify(audit).recordSystem(eq("REFRESH_TOKEN_REUSE"), eq("USER"), eq(7L), any());
+        verify(repository, never()).save(any(RefreshToken.class));
     }
 
     @Test

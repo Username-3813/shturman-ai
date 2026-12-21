@@ -13,6 +13,7 @@ import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.UUID;
 
 @Entity
 @Table(name = "refresh_tokens")
@@ -37,6 +38,22 @@ public class RefreshToken {
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
+
+    @Column(name = "family_id", nullable = false, updatable = false)
+    private UUID familyId;
+
+    @Column(name = "family_expires_at", nullable = false, updatable = false)
+    private LocalDateTime familyExpiresAt;
+
+    @Column(name = "rotated_at")
+    private LocalDateTime rotatedAt;
+
+    public UUID getFamilyId() { return familyId; }
+    public void setFamilyId(UUID familyId) { this.familyId = familyId; }
+    public LocalDateTime getFamilyExpiresAt() { return familyExpiresAt; }
+    public void setFamilyExpiresAt(LocalDateTime familyExpiresAt) { this.familyExpiresAt = familyExpiresAt; }
+    public LocalDateTime getRotatedAt() { return rotatedAt; }
+    public void setRotatedAt(LocalDateTime rotatedAt) { this.rotatedAt = rotatedAt; }
 
     @PrePersist
     void onCreate() {

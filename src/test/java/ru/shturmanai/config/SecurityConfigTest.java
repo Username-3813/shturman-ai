@@ -7,6 +7,7 @@ import org.springframework.mock.web.MockServletContext;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 import ru.shturmanai.repository.UserRepository;
+import ru.shturmanai.repository.RefreshTokenRepository;
 import ru.shturmanai.security.JwtAuthenticationFilter;
 import ru.shturmanai.security.JwtService;
 import ru.shturmanai.security.OpsAccessFilter;
@@ -20,6 +21,7 @@ class SecurityConfigTest {
     @Configuration(proxyBeanMethods = false)
     static class Dependencies {
         @Bean JwtService jwtService() { return mock(JwtService.class); }
+        @Bean RefreshTokenRepository sessions() { return mock(RefreshTokenRepository.class); }
         @Bean UserRepository users() { return mock(UserRepository.class); }
         @Bean TotpService totpService() { return new TotpService(); }
         @Bean RestSecurityErrorHandler errorHandler() { return mock(RestSecurityErrorHandler.class); }

@@ -204,6 +204,7 @@ public class ItineraryApplyService {
             warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети (ГТ-065)");
         }
         if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
+        jobService.completeResultReservation(job);
         job.setStatus(partial ? AiJobStatus.PARTIAL : AiJobStatus.SUCCEEDED);
         job.setWarnings(jsonMapper.writeValueAsString(warnings));
         job.setErrorMessage(partial ? truncate(String.join("; ", route.problems())) : null);
@@ -252,6 +253,7 @@ public class ItineraryApplyService {
     }
 
     private void fail(AiGenerationJob job, Trip trip, String message) {
+        jobService.releaseResultReservation(job);
         job.setStatus(AiJobStatus.FAILED);
         job.setErrorMessage(truncate(message));
         job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));

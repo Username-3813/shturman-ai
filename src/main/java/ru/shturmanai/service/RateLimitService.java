@@ -68,6 +68,22 @@ public class RateLimitService {
                 sliding("VERIFY_USER", hashes.subject("user", Long.toString(userId)), now, 3600, 10)));
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void checkPasswordResetRequest(String ip, String email) {
+        lock.acquire();
+        var now = now();
+        consume(now, List.of(sliding("RESET_IP", hashes.subject("ip", ip), now, 3600, 10),
+                sliding("RESET_EMAIL", hashes.subject("email", email.trim().toLowerCase(Locale.ROOT)), now, 3600, 3)));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void checkPasswordResetConfirm(String ip, String token) {
+        lock.acquire();
+        var now = now();
+        consume(now, List.of(sliding("RESET_CONFIRM_IP", hashes.subject("ip", ip), now, 60, 10),
+                sliding("RESET_CONFIRM_TOKEN", hashes.subject("reset-token", token), now, 3600, 5)));
+    }
+
     /** Вызывается в той же транзакции, что создание токена письма. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void reserveMail(String ip, String email) {
@@ -197,5 +213,6 @@ public class RateLimitService {
         jdbc.update("DELETE FROM auth_attempts WHERE subject_hash='GLOBAL' AND created_at < clock_timestamp()-interval '35 days'");
         jdbc.update("DELETE FROM captcha_uses WHERE created_at < clock_timestamp()-interval '24 hours'");
         jdbc.update("DELETE FROM email_verifications WHERE expires_at < clock_timestamp()");
+        jdbc.update("DELETE FROM password_resets WHERE expires_at < clock_timestamp()");
     }
 }

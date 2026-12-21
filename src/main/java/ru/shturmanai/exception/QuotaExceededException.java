@@ -29,7 +29,8 @@ public class QuotaExceededException extends RuntimeException {
     private static String buildMessage(QuotaType type, Instant resetAtUtc, boolean reserveAllowed) {
         String reset = HH_MM.format(resetAtUtc.atZone(ZoneOffset.UTC));
         String base = switch (type) {
-            case FULL_GENERATION -> "Дневной лимит полных генераций исчерпан (2 из 2). Восстановление в " + reset + " UTC";
+            case FULL_GENERATION -> "Дневной лимит полных генераций исчерпан. Восстановление в " + reset + " UTC";
+            case FULL_GENERATION_ATTEMPTS -> "Дневной лимит попыток полной генерации исчерпан. Восстановление в " + reset + " UTC";
             case PARTIAL_REBUILD -> reserveAllowed
                     ? "Лимит частичных перестроений и резерв исчерпаны. Восстановление в " + reset + " UTC"
                     : "Дневной лимит частичных перестроений исчерпан. Восстановление в " + reset + " UTC";

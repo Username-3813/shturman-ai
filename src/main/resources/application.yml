@@ -74,6 +74,10 @@ app:
         site-key: ${SMARTCAPTCHA_RISK_SITE_KEY:}
         secret: ${SMARTCAPTCHA_RISK_SERVER_KEY:}
         host: ${SMARTCAPTCHA_RISK_HOST:}
+      reset:
+        site-key: ${SMARTCAPTCHA_RESET_SITE_KEY:}
+        secret: ${SMARTCAPTCHA_RESET_SERVER_KEY:}
+        host: ${SMARTCAPTCHA_RESET_HOST:}
     mail:
       enabled: ${VERIFICATION_MAIL_ENABLED:false}
       host: ${VERIFICATION_MAIL_HOST:}
@@ -106,6 +110,7 @@ app:
   # Значения можно переопределить в БД через OPS-панель (app_settings) без пересборки.
   quotas:
     full-generation-per-day: 2
+    full-generation-attempts-per-day: 5
     partial-rebuild-per-day: 5
     partial-rebuild-per-month: 20
     ai-chat-per-day: 20
@@ -144,8 +149,9 @@ app:
 
   jwt:
     secret: ${JWT_SECRET}
-    access-token-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES}
-    refresh-token-ttl-days: ${JWT_REFRESH_TTL_DAYS}
+    access-token-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES:15}
+    refresh-token-ttl-days: ${JWT_REFRESH_TTL_DAYS:30}
+    refresh-token-absolute-days: ${JWT_REFRESH_ABSOLUTE_DAYS:90}
 
   ai:
     job-timeout-seconds: ${AI_JOB_TIMEOUT_SECONDS:600}

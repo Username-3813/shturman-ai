@@ -22,6 +22,18 @@ public class SmtpVerificationMailSender implements VerificationMailSender {
     }
 
     @Override public void send(String email, String token) {
+        sendMessage(email, "Штурман AI: подтверждение электронной почты",
+                "Введи этот код в личном кабинете Штурман AI:\n\n" + token
+                + "\n\nКод действует 30 минут. Если ты не запрашивал подтверждение, проигнорируй письмо.");
+    }
+
+    @Override public void sendPasswordReset(String email, String link) {
+        sendMessage(email, "Штурман AI: восстановление пароля",
+                "Чтобы задать новый пароль, открой ссылку:\n\n" + link
+                + "\n\nСсылка действует 30 минут и используется один раз. Если ты не запрашивал восстановление, проигнорируй письмо.");
+    }
+
+    private void sendMessage(String email, String subject, String text) {
         if (!ready()) throw new ExternalServiceException("Почтовый сервис временно недоступен");
         try {
             var sender = new JavaMailSenderImpl();
@@ -44,9 +56,8 @@ public class SmtpVerificationMailSender implements VerificationMailSender {
             var message = new SimpleMailMessage();
             message.setFrom(config("from"));
             message.setTo(email);
-            message.setSubject("Штурман AI: подтверждение электронной почты");
-            message.setText("Введи этот код в личном кабинете Штурман AI:\n\n" + token
-                    + "\n\nКод действует 30 минут. Если ты не запрашивал подтверждение, проигнорируй письмо.");
+            message.setSubject(subject);
+            message.setText(text);
             sender.send(message);
         } catch (RuntimeException e) {
             // SMTP мог принять письмо даже при сетевом сбое. Резерв не возвращаем и не повторяем отправку.

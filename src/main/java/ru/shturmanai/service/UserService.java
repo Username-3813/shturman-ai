@@ -38,7 +38,8 @@ public class UserService {
             throw new BadRequestException("Укажи хотя бы одно поле для изменения");
         }
 
-        User user = getById(userId);
+        User user = userRepository.findByIdForAuthUpdate(userId)
+                .orElseThrow(() -> new NotFoundException("Пользователь не найден"));
 
         if (request.fullName() != null) {
             String fullName = request.fullName().trim();
@@ -52,13 +53,15 @@ public class UserService {
             if (request.currentPassword() == null || request.currentPassword().isBlank()) {
                 throw new BadRequestException("Для смены пароля нужно указать текущий пароль");
             }
-            if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            if (request.currentPassword().getBytes(StandardCharsets.UTF_8).length > 72
+                    || !passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
                 throw new BadRequestException("Текущий пароль указан неверно");
             }
             if (request.newPassword().getBytes(StandardCharsets.UTF_8).length > 72) {
                 throw new BadRequestException("Пароль не должен быть длиннее 72 байт");
             }
             user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+            user.invalidateSessions();
             refreshTokenService.revokeAllForUser(user.getId());
         }
 

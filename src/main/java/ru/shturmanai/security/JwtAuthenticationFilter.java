@@ -11,6 +11,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.List;
+import ru.shturmanai.repository.UserRepository;
+import ru.shturmanai.repository.RefreshTokenRepository;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
@@ -18,8 +22,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
 
-    public JwtAuthenticationFilter(JwtService jwtService) {
+    private final UserRepository users;
+    private final RefreshTokenRepository sessions;
+
+    public JwtAuthenticationFilter(JwtService jwtService, UserRepository users, RefreshTokenRepository sessions) {
         this.jwtService = jwtService;
+        this.users = users;
+        this.sessions = sessions;
     }
 
     @Override
@@ -30,7 +39,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith(BEARER_PREFIX)
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             String token = header.substring(BEARER_PREFIX.length()).trim();
-            jwtService.parseAccessToken(token).ifPresent(user -> {
+            jwtService.parseAccessToken(token).filter(user -> {
+                // Каждый запрос проверяет актуальную версию и действующее семейство.
+                // При сбое БД исключение не пропускает запрос к защищённому ресурсу.
+                return users.findById(user.id())
+                        .filter(row -> row.getAuthVersion() == user.authVersion()
+                                && row.getRole().name().equals(user.role()))
+                        .isPresent()
+                        && sessions.existsByUser_IdAndFamilyIdAndRevokedFalseAndExpiresAtAfter(
+                                user.id(), user.familyId(), LocalDateTime.now(ZoneOffset.UTC));
+            }).ifPresent(user -> {
                 var authentication = new UsernamePasswordAuthenticationToken(
                         user, null, List.of(new SimpleGrantedAuthority("ROLE_" + user.role())));
                 SecurityContextHolder.getContext().setAuthentication(authentication);

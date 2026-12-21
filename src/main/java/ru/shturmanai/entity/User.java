@@ -50,6 +50,12 @@ public class User {
 
     public LocalDateTime getEmailVerifiedAt() { return emailVerifiedAt; }
 
+    @Column(name = "auth_version", nullable = false)
+    private long authVersion;
+
+    public long getAuthVersion() { return authVersion; }
+    public void invalidateSessions() { authVersion = Math.addExact(authVersion, 1L); }
+
     @PrePersist
     void onCreate() {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);

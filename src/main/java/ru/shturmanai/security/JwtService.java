@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class JwtService {
@@ -27,12 +28,14 @@ public class JwtService {
         this.accessTtlMinutes = accessTtlMinutes;
     }
 
-    public String generateAccessToken(User user) {
+    public String generateAccessToken(User user, UUID familyId) {
         Instant now = Instant.now();
         return Jwts.builder()
                 .subject(String.valueOf(user.getId()))
                 .claim("email", user.getEmail())
                 .claim("role", user.getRole().name())
+                .claim("av", user.getAuthVersion())
+                .claim("sid", familyId.toString())
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plus(accessTtlMinutes, ChronoUnit.MINUTES)))
                 .signWith(key, Jwts.SIG.HS256)
@@ -46,10 +49,14 @@ public class JwtService {
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
+            Long version = claims.get("av", Long.class);
+            String session = claims.get("sid", String.class);
+            if (version == null || version < 0 || session == null || claims.get("role", String.class) == null)
+                return Optional.empty();
             return Optional.of(new AuthUser(
                     Long.valueOf(claims.getSubject()),
                     claims.get("email", String.class),
-                    claims.get("role", String.class)));
+                    claims.get("role", String.class), version, UUID.fromString(session)));
         } catch (JwtException | IllegalArgumentException e) {
             return Optional.empty();
         }

@@ -50,11 +50,18 @@ public interface UsageCounterRepository extends JpaRepository<UsageCounter, Usag
     int releaseFullGeneration(@org.springframework.data.repository.query.Param("userId") Long userId,
                               @org.springframework.data.repository.query.Param("day") LocalDate day);
 
+    @org.springframework.data.jpa.repository.Query(value = """
+            SELECT COUNT(*)::int FROM ai_generation_jobs WHERE reserved_quota_user_id=:userId AND reserved_quota_day=:day
+            AND status IN ('PENDING','RUNNING')
+            """, nativeQuery = true)
+    int countGenerationReservations(@org.springframework.data.repository.query.Param("userId") Long userId,
+                                    @org.springframework.data.repository.query.Param("day") LocalDate day);
+
     /** Текущее значение счётчика (0, если записи нет). */
     @org.springframework.data.jpa.repository.Query(value = """
-            SELECT COALESCE(value, 0) FROM usage_counters
+            SELECT COALESCE((SELECT value FROM usage_counters
             WHERE scope = :scope AND subject_id = :subjectId AND period_type = :periodType
-              AND period_start = :periodStart AND metric = :metric
+              AND period_start = :periodStart AND metric = :metric), 0)
             """, nativeQuery = true)
     int valueOf(@org.springframework.data.repository.query.Param("scope") String scope,
                 @org.springframework.data.repository.query.Param("subjectId") Long subjectId,

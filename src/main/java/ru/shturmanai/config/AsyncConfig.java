@@ -24,6 +24,17 @@ public class AsyncConfig {
         executor.initialize();
         return executor;
     }
+    @Bean(name = "passwordResetMailExecutor")
+    public Executor passwordResetMailExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(20);
+        executor.setThreadNamePrefix("password-reset-mail-");
+        executor.initialize();
+        return executor;
+    }
+
     @Bean(name = "exportTaskExecutor")
     public Executor exportTaskExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();

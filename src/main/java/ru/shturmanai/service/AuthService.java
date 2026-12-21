@@ -67,7 +67,7 @@ public class AuthService {
 
     @Transactional
     public TokenResponse login(LoginRequest request) {
-        User user = userRepository.findByEmail(normalizeEmail(request.email()))
+        User user = userRepository.findByEmailForAuthUpdate(normalizeEmail(request.email()))
                 .orElseThrow(() -> new UnauthorizedException(BAD_CREDENTIALS));
 
         boolean tooLong = request.password().getBytes(StandardCharsets.UTF_8).length > 72;
@@ -77,10 +77,11 @@ public class AuthService {
         return issueTokens(user);
     }
 
-    @Transactional
     public TokenResponse refresh(String refreshToken) {
-        User user = refreshTokenService.consume(refreshToken);
-        return issueTokens(user);
+        // rotate фиксирует отзыв семейства до возврата ошибки.
+        var session = refreshTokenService.rotate(refreshToken)
+                .orElseThrow(() -> new UnauthorizedException("Недействительный refresh-токен"));
+        return response(session.user(), session.issued());
     }
 
     @Transactional
@@ -88,10 +89,22 @@ public class AuthService {
         refreshTokenService.revoke(refreshToken);
     }
 
+    @Transactional
+    public void logoutAll(Long userId) {
+        User user = userRepository.findByIdForAuthUpdate(userId)
+                .orElseThrow(() -> new UnauthorizedException("Аккаунт недоступен"));
+        user.invalidateSessions();
+        refreshTokenService.revokeAllForUser(userId);
+    }
+
     private TokenResponse issueTokens(User user) {
+        return response(user, refreshTokenService.create(user));
+    }
+
+    private TokenResponse response(User user, RefreshTokenService.IssuedSession issued) {
         return new TokenResponse(
-                jwtService.generateAccessToken(user),
-                refreshTokenService.create(user),
+                jwtService.generateAccessToken(user, issued.familyId()),
+                issued.rawToken(),
                 "Bearer",
                 jwtService.getAccessTtlSeconds());
     }

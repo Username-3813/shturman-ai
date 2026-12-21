@@ -14,6 +14,28 @@ import ru.shturmanai.exception.IdempotencyException;
 import ru.shturmanai.exception.QueueFullException;
 import ru.shturmanai.exception.RouteChangedException;
 import ru.shturmanai.service.AiJobService;
+import ru.shturmanai.service.AuthService;
+import ru.shturmanai.service.ItineraryApplyService;
+import ru.shturmanai.service.auth.PasswordResetService;
+import ru.shturmanai.service.auth.PasswordResetStore;
+import ru.shturmanai.service.auth.VerificationMailSender;
+import ru.shturmanai.service.quota.QuotaService;
+import ru.shturmanai.service.quota.QuotaType;
+import ru.shturmanai.dto.request.LoginRequest;
+import ru.shturmanai.exception.QuotaExceededException;
+import ru.shturmanai.exception.UnauthorizedException;
+import ru.shturmanai.exception.BadRequestException;
+import ru.shturmanai.entity.AiJobStatus;
+import ru.shturmanai.entity.SelectionMode;
+import ru.shturmanai.ai.AiRouteValidator;
+import ru.shturmanai.security.JwtService;
+import ru.shturmanai.security.JwtAuthenticationFilter;
+import ru.shturmanai.repository.UserRepository;
+import ru.shturmanai.repository.RefreshTokenRepository;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockFilterChain;
 import ru.shturmanai.service.IdempotencyService;
 import ru.shturmanai.service.ItineraryService;
 import ru.shturmanai.service.provider.ProviderCallContext;
@@ -27,6 +49,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
+import java.util.concurrent.atomic.AtomicReference;
 import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.*;
@@ -85,10 +109,10 @@ class GenerationQueueIntegrationTest {
 
     @BeforeEach
     void clear() {
-        jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions RESTART IDENTITY CASCADE");
+        jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions, password_resets RESTART IDENTITY CASCADE");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%'");
         jdbc.update("UPDATE service_switches SET enabled=(service<>'REGISTRATION')");
-        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%'");
+        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%'");
     }
 
     private void budgetSetting(String name, String value) {
@@ -341,6 +365,7 @@ class GenerationQueueIntegrationTest {
                 app.getBean(ru.shturmanai.service.auth.EmailVerificationStore.class),
                 new ru.shturmanai.service.auth.VerificationMailSender() {
                     @Override public boolean ready() { return true; }
+                    @Override public void sendPasswordReset(String email, String link) { fail("unexpected"); }
                     @Override public void send(String email, String raw) {
                         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*)::int FROM email_verifications WHERE token_hash=?",
                                 Integer.class, ru.shturmanai.service.auth.AuthHashes.token(raw)));
@@ -433,7 +458,12 @@ class GenerationQueueIntegrationTest {
 
     private String key() { return UUID.randomUUID().toString(); }
     private int quota(long user) {
-        return jdbc.queryForObject("SELECT COALESCE(SUM(value), 0)::int FROM usage_counters WHERE scope='USER' AND subject_id=? AND metric='FULL_GENERATION'", Integer.class, user);
+        return counter(user, "FULL_GENERATION");
+    }
+    private int attempts(long user) { return counter(user, "FULL_GENERATION_ATTEMPTS"); }
+    private int results(long user) { return counter(user, "FULL_GENERATION_RESULTS"); }
+    private int counter(long user, String metric) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(value), 0)::int FROM usage_counters WHERE scope='USER' AND subject_id=? AND metric=?", Integer.class, user, metric);
     }
     private GenerateJobResponse enqueue(long user, long trip, String key) {
         return itinerary.startGeneration(user, trip, null, key);
@@ -451,6 +481,7 @@ class GenerationQueueIntegrationTest {
             assertEquals(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS));
         }
         assertEquals(1, quota(user));
+        assertEquals(1, attempts(user));
         assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM ai_generation_jobs", Long.class));
         assertEquals(202, jdbc.queryForObject("SELECT status_code FROM idempotency_records", Integer.class));
         var conflict = assertThrows(IdempotencyException.class, () -> enqueue(user, other, key));
@@ -541,7 +572,9 @@ class GenerationQueueIntegrationTest {
                 "Просроченная RUNNING должна попадать в выборку кандидатов");
         assertTrue(jobs.failExpired(running.jobId(), trip));
         assertFalse(jobs.failExpired(running.jobId(), trip));
-        assertEquals(1, quota(owner));
+        assertEquals(0, quota(owner));
+        assertEquals(2, attempts(owner));
+        assertEquals(0, results(owner));
         assertTrue(jobs.claimNext().isEmpty());
     }
 
@@ -554,12 +587,226 @@ class GenerationQueueIntegrationTest {
             throw new IllegalStateException("rollback");
         }));
         assertEquals(0, quota(owner));
+        assertEquals(0, attempts(owner));
         assertTrue(jobs.claimNext().isEmpty());
         assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM idempotency_records", Long.class));
         enqueue(owner, trip, key);
         assertEquals(1, quota(owner));
         jdbc.update("DELETE FROM trips WHERE id = ?", trip);
         assertEquals(0, quota(owner));
+        assertEquals(1, attempts(owner));
+    }
+
+    @Test
+    void failedGenerationReturnsOnlyResultQuotaUpToAttemptLimit() {
+        long owner = user(), trip = trip(owner);
+        for (int i = 1; i <= 5; i++) {
+            String idempotencyKey = key();
+            var job = enqueue(owner, trip, idempotencyKey);
+            assertEquals(job.jobId(), jobs.claimNext().orElseThrow().id());
+            assertEquals(1, quota(owner));
+            jobs.fail(job.jobId(), "TEST");
+            jobs.fail(job.jobId(), "TEST duplicate");
+            assertEquals(job, enqueue(owner, trip, idempotencyKey));
+            assertEquals(0, quota(owner));
+            assertEquals(i, attempts(owner));
+        }
+        var error = assertThrows(QuotaExceededException.class, () -> enqueue(owner, trip, key()));
+        assertEquals(QuotaType.FULL_GENERATION_ATTEMPTS, error.getType());
+        assertEquals(5, attempts(owner));
+        assertEquals(0, results(owner));
+    }
+
+    private ItineraryApplyService.PreparedRoute prepared(boolean partial) {
+        var days = List.of(new AiRouteValidator.ValidDay(LocalDate.of(2027, 5, 10), "День 1", "План", List.of()));
+        var route = new AiRouteValidator.ValidatedRoute(days, List.of(), partial ? List.of("TEST_PARTIAL") : List.of());
+        return new ItineraryApplyService.PreparedRoute(route, Map.of());
+    }
+
+    @Test
+    void committedSuccessAndPartialUseResultSlotsAndRejectedAdmissionIsFree() {
+        long owner = user();
+        var apply = app.getBean(ItineraryApplyService.class);
+        var first = enqueue(owner, trip(owner), key());
+        assertEquals(first.jobId(), jobs.claimNext().orElseThrow().id());
+        apply.apply(first.jobId(), "{}", SelectionMode.AI, null, prepared(false));
+        assertEquals(AiJobStatus.SUCCEEDED, jobs.getOwned(owner, first.jobId()).getStatus());
+        var second = enqueue(owner, trip(owner), key());
+        assertEquals(second.jobId(), jobs.claimNext().orElseThrow().id());
+        apply.apply(second.jobId(), "{}", SelectionMode.AI, null, prepared(true));
+        assertEquals(AiJobStatus.PARTIAL, jobs.getOwned(owner, second.jobId()).getStatus());
+        long thirdTrip = trip(owner);
+        var denied = assertThrows(QuotaExceededException.class, () -> enqueue(owner, thirdTrip, key()));
+        assertEquals(QuotaType.FULL_GENERATION, denied.getType());
+        assertEquals(2, attempts(owner));
+        assertEquals(2, results(owner));
+        assertEquals(2, quota(owner));
+        var state = app.getBean(QuotaService.class).generationState(owner);
+        assertEquals(2, state.resultsApplied());
+        assertEquals(0, state.activeReservations());
+        assertEquals(0, state.legacyOccupiedSlots());
+    }
+
+    @Test
+    void versionMismatchAndRunningDeletionRefundExactlyOnceWithoutRefundingAttempts() {
+        long owner = user(), trip = trip(owner);
+        var job = enqueue(owner, trip, key());
+        jobs.claimNext().orElseThrow();
+        jdbc.update("UPDATE trips SET version=version+1 WHERE id=?", trip);
+        app.getBean(ItineraryApplyService.class).apply(job.jobId(), "{}", SelectionMode.AI, null, prepared(false));
+        assertEquals(AiJobStatus.FAILED, jobs.getOwned(owner, job.jobId()).getStatus());
+        assertEquals(0, quota(owner));
+        var second = enqueue(owner, trip, key());
+        assertEquals(second.jobId(), jobs.claimNext().orElseThrow().id());
+        jdbc.update("DELETE FROM trips WHERE id=?", trip);
+        assertEquals(0, quota(owner));
+        assertEquals(2, attempts(owner));
+        assertEquals(0, results(owner));
+    }
+
+    @Test
+    void refundChangesOriginalUtcDayAndKeepsProviderCharges() {
+        configureBudget(1000, 1000);
+        long owner = user(), trip = trip(owner);
+        var job = enqueue(owner, trip, key());
+        jobs.claimNext().orElseThrow();
+        new ProviderCallContext(owner, job.jobId()).run(() ->
+                gate().execute(ProviderOperation.DGIS_PLACES, () -> "ok"));
+        jdbc.update("UPDATE usage_counters SET period_start=period_start-1 WHERE subject_id=? AND metric IN ('FULL_GENERATION','FULL_GENERATION_ATTEMPTS')", owner);
+        jdbc.update("UPDATE ai_generation_jobs SET reserved_quota_day=reserved_quota_day-1 WHERE id=?", job.jobId());
+        jobs.fail(job.jobId(), "TEST");
+        assertEquals(0, quota(owner));
+        assertEquals(1, attempts(owner));
+        assertEquals(1, callCount());
+    }
+
+    private String email(long id) {
+        return jdbc.queryForObject("SELECT email FROM users WHERE id=?", String.class, id);
+    }
+    private long account() {
+        long id = user();
+        jdbc.update("UPDATE users SET password_hash=? WHERE id=?",
+                app.getBean(PasswordEncoder.class).encode("OldPass123"), id);
+        return id;
+    }
+
+    private boolean acceptedAccess(String raw) throws Exception {
+        var filter = new JwtAuthenticationFilter(app.getBean(JwtService.class),
+                app.getBean(UserRepository.class), app.getBean(RefreshTokenRepository.class));
+        var request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer " + raw);
+        SecurityContextHolder.clearContext();
+        try {
+            filter.doFilter(request, new MockHttpServletResponse(), new MockFilterChain());
+            return SecurityContextHolder.getContext().getAuthentication() != null;
+        } finally { SecurityContextHolder.clearContext(); }
+    }
+
+    @Test
+    void replayRevokesOnlyItsFamilyAndLogoutAllRevokesEverySession() throws Exception {
+        long owner = account();
+        var auth = app.getBean(AuthService.class);
+        var request = new LoginRequest(email(owner), "OldPass123");
+        var first = auth.login(request);
+        var independent = auth.login(request);
+        assertTrue(acceptedAccess(first.accessToken()));
+        var changed = auth.refresh(first.refreshToken());
+        assertTrue(acceptedAccess(changed.accessToken()));
+        assertThrows(UnauthorizedException.class, () -> auth.refresh(first.refreshToken()));
+        assertFalse(acceptedAccess(changed.accessToken()));
+        assertThrows(UnauthorizedException.class, () -> auth.refresh(changed.refreshToken()));
+        assertTrue(acceptedAccess(independent.accessToken()));
+        var rotated = auth.refresh(independent.refreshToken());
+        auth.logoutAll(owner);
+        assertFalse(acceptedAccess(rotated.accessToken()));
+        assertThrows(UnauthorizedException.class, () -> auth.refresh(rotated.refreshToken()));
+    }
+
+    @Test
+    void concurrentRefreshCannotLeaveAValidFamilyAfterReplay() throws Exception {
+        long owner = account();
+        var auth = app.getBean(AuthService.class);
+        var initial = auth.login(new LoginRequest(email(owner), "OldPass123"));
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Callable<Boolean> attempt = () -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                try { auth.refresh(initial.refreshToken()); return true; }
+                catch (UnauthorizedException e) { return false; }
+            };
+            var a = pool.submit(attempt); var b = pool.submit(attempt);
+            assertNotEquals(a.get(15, TimeUnit.SECONDS), b.get(15, TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*)::int FROM refresh_tokens WHERE user_id=? AND revoked=false", Integer.class, owner));
+        assertFalse(acceptedAccess(initial.accessToken()));
+    }
+
+    @Test
+    void resetUsesVerifiedEmailOneTimeHashAndInvalidatesPreviousAccessAndRefresh() throws Exception {
+        authSetting("app.auth.mail.day-limit", "10");
+        authSetting("app.auth.mail.month-limit", "10");
+        var received = new AtomicReference<String>();
+        var deliveries = new AtomicInteger();
+        var service = new PasswordResetService(app.getBean(PasswordResetStore.class), fakeCaptcha(new AtomicInteger()),
+                new VerificationMailSender() {
+                    @Override public boolean ready() { return true; }
+                    @Override public void send(String email, String raw) { fail("unexpected"); }
+                    @Override public void sendPasswordReset(String email, String link) {
+                        received.set(link); deliveries.incrementAndGet();
+                    }
+                }, authLimits(), Runnable::run, "https://example.test");
+        long owner = account(), unverified = account();
+        unverify(unverified);
+        var auth = app.getBean(AuthService.class);
+        var old = auth.login(new LoginRequest(email(owner), "OldPass123"));
+        assertTrue(service.ready());
+        service.request("unknown@test.example", "captcha-unknown", "192.0.2.1");
+        service.request(email(unverified), "captcha-unverified", "192.0.2.1");
+        assertEquals(0, deliveries.get());
+        service.request(email(owner), "captcha-real", "192.0.2.1");
+        assertEquals(1, deliveries.get());
+        String prefix = "https://example.test/#/reset-password?token=";
+        assertTrue(received.get().startsWith(prefix));
+        String raw = received.get().substring(prefix.length());
+        assertEquals(ru.shturmanai.service.auth.AuthHashes.token(raw),
+                jdbc.queryForObject("SELECT token_hash FROM password_resets WHERE user_id=?", String.class, owner));
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*)::int FROM auth_attempts WHERE metric='MAIL_GLOBAL_DAY'", Integer.class));
+        service.confirm(raw, "NewPass123", "192.0.2.1");
+        assertThrows(BadRequestException.class, () -> service.confirm(raw, "OtherPass123", "192.0.2.1"));
+        assertThrows(UnauthorizedException.class, () -> auth.login(new LoginRequest(email(owner), "OldPass123")));
+        assertThrows(UnauthorizedException.class, () -> auth.refresh(old.refreshToken()));
+        assertFalse(acceptedAccess(old.accessToken()));
+        assertTrue(acceptedAccess(auth.login(new LoginRequest(email(owner), "NewPass123")).accessToken()));
+    }
+
+    @Test
+    void expiredResetCannotChangePasswordAndConcurrentConfirmConsumesExactlyOnce() throws Exception {
+        authSetting("app.auth.mail.day-limit", "10");
+        authSetting("app.auth.mail.month-limit", "10");
+        var captcha = fakeCaptcha(new AtomicInteger());
+        var store = app.getBean(PasswordResetStore.class);
+        long owner = account();
+        String email = email(owner), ip = "192.0.2.1";
+        var action = ru.shturmanai.service.auth.CaptchaAction.PASSWORD_RESET;
+        captcha.verify(action, "reset-expiry", ip);
+        var expired = store.prepare(email, "reset-expiry", ip);
+        jdbc.update("UPDATE password_resets SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=?", owner);
+        assertThrows(BadRequestException.class, () -> store.confirm(expired.token(), "OtherPass123"));
+        jdbc.update("UPDATE auth_attempts SET created_at=clock_timestamp()-interval '2 minutes' WHERE metric='MAIL_EMAIL_COOLDOWN'");
+        captcha.verify(action, "reset-concurrent", ip);
+        var valid = store.prepare(email, "reset-concurrent", ip);
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Callable<Boolean> attempt = () -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                try { store.confirm(valid.token(), "NewPass123"); return true; }
+                catch (BadRequestException e) { return false; }
+            };
+            var a = pool.submit(attempt); var b = pool.submit(attempt);
+            assertNotEquals(a.get(15, TimeUnit.SECONDS), b.get(15, TimeUnit.SECONDS));
+        }
+        assertEquals(1L, jdbc.queryForObject("SELECT auth_version FROM users WHERE id=?", Long.class, owner));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*)::int FROM password_resets", Integer.class));
     }
 
     @Test

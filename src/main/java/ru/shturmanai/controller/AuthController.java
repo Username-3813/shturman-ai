@@ -88,8 +88,15 @@ public class AuthController {
         return ResponseEntity.ok(authService.refresh(request.refreshToken()));
     }
 
+    @PostMapping("/logout-all")
+    public ResponseEntity<Void> logoutAll(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal ru.shturmanai.security.AuthUser user) {
+        authService.logoutAll(user.id());
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping("/logout")
-    @Operation(summary = "Выход", description = "Отзывает refresh-токен")
+    @Operation(summary = "Выход", description = "Отзывает семейство refresh-токенов")
     @ApiResponse(responseCode = "204", description = "Токен отозван")
     public ResponseEntity<Void> logout(@Valid @RequestBody RefreshTokenRequest request) {
         authService.logout(request.refreshToken());

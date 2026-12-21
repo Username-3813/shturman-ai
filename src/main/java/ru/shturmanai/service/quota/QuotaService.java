@@ -65,26 +65,64 @@ public class QuotaService {
     // Базовое потребление
     // ------------------------------------------------------------------
 
-    /** Резерв полной генерации: вернуть точную дату счётчика для отмены не начатой задачи. */
+    /** Уникальная принятая задача: техническая попытка + место результата в одной транзакции. */
     @Transactional(propagation = Propagation.MANDATORY)
     public LocalDate reserveFullGeneration(Long userId) {
         LocalDate day = LocalDate.now(ZoneOffset.UTC);
-        QuotaType type = QuotaType.FULL_GENERATION;
-        int limit = limitOf(type, false, UsageCounter.PeriodType.DAY);
-        if (limit <= 0) return null; // Сохраняет существующую семантику отсутствия лимита.
-        if (counterRepository.tryConsumeNative("USER", userId, "DAY", day, type.metric(), 1, limit) == 0) {
-            throw new QuotaExceededException(type, nextDayResetUtc(), false);
+        QuotaType attempts = QuotaType.FULL_GENERATION_ATTEMPTS;
+        QuotaType result = QuotaType.FULL_GENERATION;
+        int attemptLimit = generationLimit(attempts);
+        int resultLimit = generationLimit(result);
+        if (counterRepository.tryConsumeNative("USER", userId, "DAY", day, attempts.metric(), 1, attemptLimit) == 0) {
+            throw new QuotaExceededException(attempts, day.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC), false);
+        }
+        if (counterRepository.tryConsumeNative("USER", userId, "DAY", day, result.metric(), 1, resultLimit) == 0) {
+            // Отказ при приёме откатывает и попытку, и запись идемпотентности.
+            throw new QuotaExceededException(result, day.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC), false);
         }
         return day;
     }
 
-    /** Вызывается только для PENDING под блокировкой задачи, в транзакции её завершения. */
+    private int generationLimit(QuotaType type) {
+        try {
+            int value = Integer.parseInt(settingsService.getString("app.quotas." + type.dayKey(),
+                    Integer.toString(defaultOf("app.quotas." + type.dayKey()))).trim());
+            if (value <= 0 || value > 10000) throw new NumberFormatException();
+            return value;
+        } catch (RuntimeException e) {
+            throw new ru.shturmanai.exception.ExternalServiceException("Не настроены допустимые лимиты полной генерации");
+        }
+    }
+
+    /** Возврат только результата; техническая попытка и расходы поставщиков сохраняются. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void releaseFullGeneration(Long userId, LocalDate day) {
         if (day == null) return;
         if (counterRepository.releaseFullGeneration(userId, day) != 1) {
             throw new IllegalStateException("Не найден резерв полной генерации");
         }
+    }
+
+    /** Вызов только в транзакции успешного применения маршрута под блокировкой задачи. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void completeFullGeneration(Long userId, LocalDate day) {
+        if (day == null) return; // незарезервированные исторические задачи
+        if (counterRepository.tryConsumeNative("USER", userId, "DAY", day, "FULL_GENERATION_RESULTS", 1, Integer.MAX_VALUE) != 1)
+            throw new IllegalStateException("Не удалось зафиксировать результат генерации");
+    }
+
+    /** Раздельная сводка сегодняшнего периода принятия. */
+    public record GenerationState(int attemptsUsed, int attemptsLimit, int resultsApplied, int activeReservations,
+                                  int occupiedResultSlots, int resultLimit, int legacyOccupiedSlots) {}
+
+    public GenerationState generationState(Long userId) {
+        var day = LocalDate.now(ZoneOffset.UTC);
+        int attempts = counterRepository.valueOf("USER", userId, "DAY", day, "FULL_GENERATION_ATTEMPTS");
+        int results = counterRepository.valueOf("USER", userId, "DAY", day, "FULL_GENERATION_RESULTS");
+        int occupied = counterRepository.valueOf("USER", userId, "DAY", day, "FULL_GENERATION");
+        int active = counterRepository.countGenerationReservations(userId, day);
+        return new GenerationState(attempts, generationLimit(QuotaType.FULL_GENERATION_ATTEMPTS), results,
+                active, occupied, generationLimit(QuotaType.FULL_GENERATION), Math.max(0, occupied-results-active));
     }
 
     /** Списывает одну операцию личной квоты без резерва. */
@@ -328,6 +366,7 @@ public class QuotaService {
     // Значения по умолчанию из ТЗ 5.0, НФТ-046 (когда нет ни БД, ни конфигурации)
     private static final java.util.Map<String, Integer> defaultValues = java.util.Map.ofEntries(
             java.util.Map.entry("app.quotas.full-generation-per-day", 2),
+            java.util.Map.entry("app.quotas.full-generation-attempts-per-day", 5),
             java.util.Map.entry("app.quotas.partial-rebuild-per-day", 5),
             java.util.Map.entry("app.quotas.partial-rebuild-per-month", 20),
             java.util.Map.entry("app.quotas.ai-chat-per-day", 20),

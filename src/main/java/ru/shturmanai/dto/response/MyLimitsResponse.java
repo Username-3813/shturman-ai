@@ -9,7 +9,8 @@ public record MyLimitsResponse(
         @Schema(description = "Местное время сброса суточных квот") String resetAtLocal,
         @Schema(description = "Момент сброса, UTC") String resetAtUtc,
         @Schema(description = "Действует ли резерв путешественника сейчас (даты активной поездки)") boolean travelReserveActive,
-        @Schema(description = "Состояния квот") List<QuotaStateResponse> quotas
+        @Schema(description = "Состояния квот") List<QuotaStateResponse> quotas,
+        ru.shturmanai.service.quota.QuotaService.GenerationState fullGeneration
 ) {
 
     public record QuotaStateResponse(
