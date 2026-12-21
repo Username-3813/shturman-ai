@@ -65,6 +65,28 @@ public class QuotaService {
     // Базовое потребление
     // ------------------------------------------------------------------
 
+    /** Резерв полной генерации: вернуть точную дату счётчика для отмены не начатой задачи. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public LocalDate reserveFullGeneration(Long userId) {
+        LocalDate day = LocalDate.now(ZoneOffset.UTC);
+        QuotaType type = QuotaType.FULL_GENERATION;
+        int limit = limitOf(type, false, UsageCounter.PeriodType.DAY);
+        if (limit <= 0) return null; // Сохраняет существующую семантику отсутствия лимита.
+        if (counterRepository.tryConsumeNative("USER", userId, "DAY", day, type.metric(), 1, limit) == 0) {
+            throw new QuotaExceededException(type, nextDayResetUtc(), false);
+        }
+        return day;
+    }
+
+    /** Вызывается только для PENDING под блокировкой задачи, в транзакции её завершения. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void releaseFullGeneration(Long userId, LocalDate day) {
+        if (day == null) return;
+        if (counterRepository.releaseFullGeneration(userId, day) != 1) {
+            throw new IllegalStateException("Не найден резерв полной генерации");
+        }
+    }
+
     /** Списывает одну операцию личной квоты без резерва. */
     @Transactional(propagation = Propagation.REQUIRED)
     public ConsumeResult consume(Long userId, QuotaType type) {

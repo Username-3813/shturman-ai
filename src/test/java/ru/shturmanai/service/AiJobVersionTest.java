@@ -6,7 +6,8 @@ import ru.shturmanai.entity.AiGenerationJob;
 import ru.shturmanai.entity.Trip;
 import ru.shturmanai.entity.TripStatus;
 import ru.shturmanai.exception.RouteChangedException;
-import ru.shturmanai.integration.weather.WeatherClient;
+import ru.shturmanai.entity.JobType;
+import ru.shturmanai.exception.BadRequestException;
 import ru.shturmanai.repository.AiGenerationJobRepository;
 import ru.shturmanai.repository.DayPlanRepository;
 import ru.shturmanai.repository.TripRepository;
@@ -24,7 +25,7 @@ class AiJobVersionTest {
     private final AiGenerationJobRepository jobs = mock(AiGenerationJobRepository.class);
     private final QuotaService quotas = mock(QuotaService.class);
     private final AiJobService service = new AiJobService(jobs, trips, mock(DayPlanRepository.class),
-            mock(TripService.class), mock(WeatherClient.class), quotas, JsonMapper.builder().build());
+            mock(TripService.class), mock(QueueGuard.class), quotas, JsonMapper.builder().build(), 300, 600);
 
     private Trip loadTrip(TripStatus status) {
         Trip trip = new Trip();
@@ -56,6 +57,22 @@ class AiJobVersionTest {
         assertEquals(TripStatus.PLANNING, trip.getStatus());
         assertEquals(Long.valueOf(4L), trip.getVersion());
         assertEquals(trip.getVersion(), job.getExpectedRouteVersion());
+    }
+
+    @Test
+    void fullRebuildUsesFullQuotaAndRequiresVersion() {
+        loadTrip(TripStatus.READY);
+        assertThrows(BadRequestException.class,
+                () -> service.createPending(7L, 42L, new GenerateItineraryRequest(true, null, null)));
+        verifyNoInteractions(quotas);
+        LocalDate day = LocalDate.now(java.time.ZoneOffset.UTC);
+        when(quotas.reserveFullGeneration(7L)).thenReturn(day);
+        when(jobs.saveAndFlush(any(AiGenerationJob.class))).thenAnswer(call -> call.getArgument(0));
+        var job = service.createPending(7L, 42L, new GenerateItineraryRequest(true, 3L, null));
+        assertEquals(JobType.FULL, job.getJobType());
+        assertEquals(day, job.getReservedQuotaDay());
+        assertEquals(7L, job.getReservedQuotaUserId());
+        verify(quotas).reserveFullGeneration(7L);
     }
 
     @Test

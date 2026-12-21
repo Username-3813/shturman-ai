@@ -1,6 +1,5 @@
 package ru.shturmanai.service;
 
-import ru.shturmanai.ai.AiResponseException;
 import ru.shturmanai.ai.AiRouteValidator;
 import ru.shturmanai.ai.RouteGenerationRequest;
 import ru.shturmanai.entity.AiGenerationJob;
@@ -11,6 +10,8 @@ import ru.shturmanai.entity.PointSource;
 import ru.shturmanai.entity.RoutePoint;
 import ru.shturmanai.entity.Trip;
 import ru.shturmanai.entity.TripStatus;
+import ru.shturmanai.entity.ServiceSwitch;
+import ru.shturmanai.exception.RouteChangedException;
 import ru.shturmanai.integration.geocoding.GeocodingClient;
 import ru.shturmanai.integration.geocoding.GeocodeResult;
 import ru.shturmanai.integration.weather.WeatherForecast;
@@ -32,6 +33,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.HashMap;
 
 @Service
 public class ItineraryApplyService {
@@ -48,6 +51,8 @@ public class ItineraryApplyService {
     private final BudgetRecalculator budgetRecalculator;
     private final GeocodingClient geocodingClient;
     private final JsonMapper jsonMapper;
+    private final AiJobService jobService;
+    private final SwitchService switchService;
 
     public ItineraryApplyService(AiGenerationJobRepository jobRepository,
                                 TripRepository tripRepository,
@@ -57,7 +62,9 @@ public class ItineraryApplyService {
                                 AiRouteValidator validator,
                                 BudgetRecalculator budgetRecalculator,
                                 GeocodingClient geocodingClient,
-                                JsonMapper jsonMapper) {
+                                JsonMapper jsonMapper,
+                                AiJobService jobService,
+                                SwitchService switchService) {
         this.jobRepository = jobRepository;
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
@@ -67,11 +74,28 @@ public class ItineraryApplyService {
         this.budgetRecalculator = budgetRecalculator;
         this.geocodingClient = geocodingClient;
         this.jsonMapper = jsonMapper;
+        this.jobService = jobService;
+        this.switchService = switchService;
     }
 
-    @Transactional
-    public void apply(Long jobId, String rawResponse) {
-        apply(jobId, rawResponse, ru.shturmanai.entity.SelectionMode.AI);
+    public record PreparedRoute(AiRouteValidator.ValidatedRoute route,
+                                Map<AiRouteValidator.ValidPoint, BigDecimal[]> coordinates) { }
+
+    /** Валидация и прежнее уточнение координат выполняются без транзакции записи. */
+    public PreparedRoute prepare(Long jobId, String rawResponse, RouteGenerationRequest request) {
+        AiRouteValidator.ValidatedRoute route = validator.validate(rawResponse, request);
+        Map<AiRouteValidator.ValidPoint, BigDecimal[]> coordinates = new HashMap<>();
+        for (var day : route.days()) {
+            for (var point : day.points()) {
+                jobService.requireCurrent(jobId);
+                switchService.requireEnabled(ServiceSwitch.Service.GENERATION);
+                if (switchService.isEnabled(ServiceSwitch.Service.GEOCODER)) {
+                    BigDecimal[] real = geocodePoint(point, request.city());
+                    if (real != null) coordinates.put(point, real);
+                }
+            }
+        }
+        return new PreparedRoute(route, coordinates);
     }
 
     /**
@@ -81,14 +105,19 @@ public class ItineraryApplyService {
      * ROUTE_CHANGED, текущий маршрут остаётся без изменений.
      */
     @Transactional
-    public void apply(Long jobId, String rawResponse, ru.shturmanai.entity.SelectionMode selectionMode) {
-        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
-        if (job == null || job.getStatus() != AiJobStatus.RUNNING) return;
-        Trip trip = tripRepository.findByIdForUpdate(job.getTripId()).orElse(null);
-        if (trip == null) return;
+    public void apply(Long jobId, String rawResponse, ru.shturmanai.entity.SelectionMode selectionMode,
+                      WeatherForecast weather, PreparedRoute prepared) {
+        Long tripId = jobRepository.findTripId(jobId).orElse(null);
+        if (tripId == null) return;
+        // Порядок блокировок совпадает с claimNext/failExpired: сначала поездка, затем задача.
+        Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
+        AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
+        if (trip == null || job == null || job.getStatus() != AiJobStatus.RUNNING) return;
+        if (jobService.executionExpired(job)) { fail(job, trip, "JOB_TIMEOUT: истёк срок исполнения"); return; }
 
         job.setResponsePayload(rawResponse);
-        RouteGenerationRequest request = jsonMapper.readValue(job.getRequestPayload(), RouteGenerationRequest.class);
+        RouteGenerationRequest request = jsonMapper.readValue(job.getRequestPayload(), RouteGenerationRequest.class).withWeather(weather);
+        job.setRequestPayload(jsonMapper.writeValueAsString(request));
         job.setSelectionMode(selectionMode);
 
         if (!trip.getStatus().isRouteEditable()) { fail(job, trip, "Статус поездки изменился, маршрут не сохранен"); return; }
@@ -106,9 +135,7 @@ public class ItineraryApplyService {
             fail(job, trip, "Маршрут был изменен во время генерации, результат не сохранен"); return;
         }
 
-        AiRouteValidator.ValidatedRoute route;
-        try { route = validator.validate(rawResponse, request); }
-        catch (AiResponseException e) { fail(job, trip, e.getMessage()); return; }
+        AiRouteValidator.ValidatedRoute route = prepared.route();
 
         dayPlanRepository.deleteAllForTrip(trip.getId());
         dayWeatherRepository.deleteAllForTrip(trip.getId());
@@ -135,8 +162,8 @@ public class ItineraryApplyService {
                 // Источник стоимости и валюта обязательны (8.2, ФТ-007, КА-025)
                 point.setCostSource(ru.shturmanai.entity.CostSource.ESTIMATE);
                 point.setCurrency(trip.getCurrency());
-                // Геокодируем адрес через Яндекс — заменяем координаты AI на реальные
-                BigDecimal[] realCoords = geocodePoint(validPoint, request.city());
+                // Результат геокодирования получен до транзакции записи.
+                BigDecimal[] realCoords = prepared.coordinates().get(validPoint);
                 if (realCoords != null) {
                     point.setLatitude(realCoords[0]);
                     point.setLongitude(realCoords[1]);
@@ -166,6 +193,8 @@ public class ItineraryApplyService {
             }
             routePointRepository.saveAll(points);
         }
+        // Если срок истёк на сохранении, откатить весь маршрут, а worker отметит задачу FAILED.
+        if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
         // ГТ-038: правка маршрута увеличивает общую версию в той же транзакции
         trip.touchRoute();
         budgetRecalculator.recalculate(trip.getId(), false);
@@ -174,6 +203,7 @@ public class ItineraryApplyService {
         if (selectionMode == ru.shturmanai.entity.SelectionMode.SERVER_RULES) {
             warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети (ГТ-065)");
         }
+        if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
         job.setStatus(partial ? AiJobStatus.PARTIAL : AiJobStatus.SUCCEEDED);
         job.setWarnings(jsonMapper.writeValueAsString(warnings));
         job.setErrorMessage(partial ? truncate(String.join("; ", route.problems())) : null);
@@ -183,7 +213,7 @@ public class ItineraryApplyService {
     }
 
     /**
-     * Геокодирует адрес точки через Яндекс Геокодер.
+     * Геокодирует адрес через настроенный клиент.
      * Возвращает [latitude, longitude] или null, если адрес не найден.
      */
     private BigDecimal[] geocodePoint(AiRouteValidator.ValidPoint point, String city) {

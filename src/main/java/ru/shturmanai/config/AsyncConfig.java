@@ -1,6 +1,7 @@
 package ru.shturmanai.config;
 
 import org.springframework.context.annotation.Bean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -14,11 +15,11 @@ import java.util.concurrent.Executor;
 public class AsyncConfig {
 
     @Bean(name = "aiTaskExecutor")
-    public Executor aiTaskExecutor() {
+    public Executor aiTaskExecutor(@Value("${app.generation.max-concurrent:2}") int maxConcurrent) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(2);
-        executor.setMaxPoolSize(4);
-        executor.setQueueCapacity(20);
+        executor.setCorePoolSize(Math.max(1, maxConcurrent));
+        executor.setMaxPoolSize(Math.max(1, maxConcurrent));
+        executor.setQueueCapacity(0);
         executor.setThreadNamePrefix("ai-job-");
         executor.initialize();
         return executor;

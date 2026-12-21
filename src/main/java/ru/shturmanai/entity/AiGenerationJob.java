@@ -9,8 +9,11 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 
 @Entity
@@ -58,12 +61,28 @@ public class AiGenerationJob {
     @Column(name = "correlation_id", length = 64)
     private String correlationId;
 
+    /** Счётчик, зарезервированный на время ожидания. После первого захвата расход считается начатым. */
+    @Column(name = "reserved_quota_day")
+    private LocalDate reservedQuotaDay;
+
+    @Column(name = "reserved_quota_user_id")
+    private Long reservedQuotaUserId;
+
+    public LocalDate getReservedQuotaDay() { return reservedQuotaDay; }
+    public void setReservedQuotaDay(LocalDate day) { this.reservedQuotaDay = day; }
+    public Long getReservedQuotaUserId() { return reservedQuotaUserId; }
+    public void setReservedQuotaUserId(Long userId) { this.reservedQuotaUserId = userId; }
+
+    // PostgreSQL TIMESTAMP WITHOUT TIME ZONE хранит UTC без конвертации через часовой пояс JVM.
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
     @Column(name = "started_at")
     private LocalDateTime startedAt;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
     @Column(name = "finished_at")
     private LocalDateTime finishedAt;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

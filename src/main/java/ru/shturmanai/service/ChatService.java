@@ -98,19 +98,20 @@ public class ChatService {
      */
     public ChatExchangeResponse send(Long userId, Long tripId, SendChatMessageRequest request,
                                      String idempotencyKey) {
-        ru.shturmanai.entity.Trip trip = accessService.readable(userId, tripId);
-        // Аварийный выключатель ИИ: немедленная блокировка расходных вызовов
-        switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.AI);
+        accessService.readable(userId, tripId);
 
-        IdempotencyService.IdempotentResult<ChatExchangeResponse> result = idempotencyService.execute(
-                userId, "POST:/trips/chat/messages", idempotencyKey, request, ChatExchangeResponse.class,
-                () -> {
+        IdempotencyService.IdempotentResult<ChatExchangeResponse> result = idempotencyService.executeExternal(
+                userId, "POST:/trips/chat/messages", idempotencyKey,
+                new IdempotencyService.TargetRequest(tripId, request), ChatExchangeResponse.class,
+                markExternalStarted -> {
+                    switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.AI);
                     // Квоты: личная + групповая одновременно (НФТ-046, 0.9)
                     quotaService.consumeChat(userId, tripId, accessService.isParticipant(tripId, userId));
                     ChatMessage userMessage = chatStore.saveUserMessage(userId, tripId,
                             request.dayPlanId(), request.content());
                     ChatRequest chatRequest = chatStore.buildRequest(
                             tripId, request.dayPlanId(), userMessage.getContent(), userMessage.getId());
+                    markExternalStarted.run();
                     ChatResponse response = callAi(chatRequest);
                     ChatMessage aiMessage = chatStore.saveAiReply(tripId, request.dayPlanId(), response);
                     return new ChatExchangeResponse(toResponse(userMessage), toResponse(aiMessage));

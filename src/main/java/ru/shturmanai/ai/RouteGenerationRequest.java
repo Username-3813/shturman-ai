@@ -23,4 +23,9 @@ public record RouteGenerationRequest(
         RoutePreferences preferences,
         boolean regenerate,
         WeatherForecast weather
-) {}
+) {
+    public RouteGenerationRequest withWeather(WeatherForecast forecast) {
+        return new RouteGenerationRequest(tripId, city, latitude, longitude, timezone, startDate, endDate,
+                budget, peopleCount, adultsCount, childrenCount, currency, interests, preferences, regenerate, forecast);
+    }
+}

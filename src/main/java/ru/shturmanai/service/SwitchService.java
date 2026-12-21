@@ -10,7 +10,7 @@ import ru.shturmanai.repository.ServiceSwitchRepository;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.EnumMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 
 /**
@@ -27,7 +27,7 @@ public class SwitchService {
     private static final Duration CACHE_TTL = Duration.ofSeconds(1);
 
     private final ServiceSwitchRepository switchRepository;
-    private final Map<ServiceSwitch.Service, CachedSwitch> cache = new EnumMap<>(ServiceSwitch.Service.class);
+    private final Map<ServiceSwitch.Service, CachedSwitch> cache = new ConcurrentHashMap<>();
 
     public SwitchService(ServiceSwitchRepository switchRepository) {
         this.switchRepository = switchRepository;

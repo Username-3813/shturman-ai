@@ -56,9 +56,8 @@ public class ItineraryController {
             @Parameter(description = "Ключ идемпотентности (UUID), обязателен (НФТ-017): повтор возвращает ту же задачу без списания квоты")
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody(required = false) GenerateItineraryRequest request) {
-        AiGenerationJob job = itineraryService.startGeneration(authUser.id(), tripId, request, idempotencyKey);
-        return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(GenerateJobResponse.from(job, aiJobService.warningsOf(job)));
+        GenerateJobResponse job = itineraryService.startGeneration(authUser.id(), tripId, request, idempotencyKey);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(job);
     }
 
     @GetMapping("/itinerary/jobs/{jobId}")

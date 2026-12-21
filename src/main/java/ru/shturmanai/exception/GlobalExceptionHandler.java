@@ -81,6 +81,24 @@ public class GlobalExceptionHandler {
                 "Данные уже изменены другим запросом. Обнови страницу и повтори действие", request, List.of());
     }
 
+    @ExceptionHandler(QueueFullException.class)
+    public ResponseEntity<ErrorResponse> handleQueueFull(QueueFullException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
+                .body(codedError(HttpStatus.SERVICE_UNAVAILABLE, "QUEUE_FULL", ex.getMessage(), request));
+    }
+
+    @ExceptionHandler(IdempotencyException.class)
+    public ResponseEntity<ErrorResponse> handleIdempotency(IdempotencyException ex, HttpServletRequest request) {
+        return ResponseEntity.status(ex.getStatus())
+                .body(codedError(ex.getStatus(), ex.getCode(), ex.getMessage(), request));
+    }
+
+    private ErrorResponse codedError(HttpStatus status, String code, String message, HttpServletRequest request) {
+        return new ErrorResponse(Instant.now(), status.value(), status.getReasonPhrase(), message,
+                request.getRequestURI(), List.of(), code);
+    }
+
     @ExceptionHandler(BusinessRuleException.class)
     public ResponseEntity<ErrorResponse> handleBusinessRule(BusinessRuleException ex, HttpServletRequest request) {
         return build(HttpStatus.UNPROCESSABLE_CONTENT, ex.getMessage(), request, List.of());

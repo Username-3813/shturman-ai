@@ -11,17 +11,14 @@ import ru.shturmanai.entity.JobType;
 import ru.shturmanai.entity.Trip;
 import ru.shturmanai.entity.TripStatus;
 import ru.shturmanai.exception.ConflictException;
+import ru.shturmanai.exception.BadRequestException;
+import org.springframework.beans.factory.annotation.Value;
 import ru.shturmanai.exception.RouteChangedException;
 import ru.shturmanai.exception.NotFoundException;
-import ru.shturmanai.integration.weather.WeatherClient;
-import ru.shturmanai.integration.weather.WeatherForecast;
 import ru.shturmanai.repository.AiGenerationJobRepository;
 import ru.shturmanai.repository.DayPlanRepository;
 import ru.shturmanai.repository.TripRepository;
 import ru.shturmanai.service.quota.QuotaService;
-import ru.shturmanai.service.quota.QuotaType;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -35,7 +32,6 @@ import java.util.Optional;
 @Service
 public class AiJobService {
 
-    private static final Logger log = LoggerFactory.getLogger(AiJobService.class);
     private static final List<AiJobStatus> ACTIVE = List.of(AiJobStatus.PENDING, AiJobStatus.RUNNING);
     private static final int MAX_ERROR_LENGTH = 2000;
 
@@ -43,7 +39,9 @@ public class AiJobService {
     private final TripRepository tripRepository;
     private final DayPlanRepository dayPlanRepository;
     private final TripService tripService;
-    private final WeatherClient weatherClient;
+    private final QueueGuard queueGuard;
+    private final long queueTimeoutSeconds;
+    private final long executionTimeoutSeconds;
     private final QuotaService quotaService;
     private final JsonMapper jsonMapper;
 
@@ -51,22 +49,27 @@ public class AiJobService {
                         TripRepository tripRepository,
                         DayPlanRepository dayPlanRepository,
                         TripService tripService,
-                        WeatherClient weatherClient,
+                        QueueGuard queueGuard,
                         QuotaService quotaService,
-                        JsonMapper jsonMapper) {
+                        JsonMapper jsonMapper,
+                        @Value("${app.generation.queue-timeout-seconds:300}") long queueTimeoutSeconds,
+                        @Value("${app.ai.job-timeout-seconds:600}") long executionTimeoutSeconds) {
         this.jobRepository = jobRepository;
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
         this.tripService = tripService;
-        this.weatherClient = weatherClient;
+        this.queueGuard = queueGuard;
+        this.queueTimeoutSeconds = Math.max(1, queueTimeoutSeconds);
+        this.executionTimeoutSeconds = Math.max(1, executionTimeoutSeconds);
         this.quotaService = quotaService;
         this.jsonMapper = jsonMapper;
     }
 
     @Transactional
     public AiGenerationJob createPending(Long userId, Long tripId, GenerateItineraryRequest request) {
-        tripService.getOwnedEditable(userId, tripId);
+        queueGuard.checkCapacity();
         Trip trip = tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        tripService.getOwnedEditable(userId, tripId);
 
         if (jobRepository.existsByTripIdAndStatusIn(tripId, ACTIVE))
             throw new ConflictException("Генерация маршрута уже выполняется");
@@ -77,19 +80,19 @@ public class AiJobService {
 
         // Согласие на изменение (0.6, ГТ-039, КА-033): повторная генерация требует
         // подтверждения актуальной версии маршрута. Устаревшая версия — ROUTE_CHANGED.
-        if (regenerate && request.expectedRouteVersion() != null
+        if (regenerate && request.expectedRouteVersion() == null) {
+            throw new BadRequestException("Для повторной генерации требуется expectedRouteVersion");
+        }
+        if (regenerate
                 && !request.expectedRouteVersion().equals(trip.getVersion())) {
             throw new RouteChangedException(
                     "Версия маршрута изменилась (ожидалась " + request.expectedRouteVersion()
                             + ", актуальная " + trip.getVersion() + "). Обнови данные и подтверди снова");
         }
 
-        // Раздельные квоты (0.9, V5-09): полная генерация 2 за сутки без резерва,
-        // частичное перестроение 5 за сутки и 20 за месяц с резервом в даты поездки.
-        JobType jobType = regenerate ? JobType.PARTIAL : JobType.FULL;
-        QuotaType quotaType = regenerate ? QuotaType.PARTIAL_REBUILD : QuotaType.FULL_GENERATION;
-        boolean reserveAllowed = regenerate && reserveActive(trip);
-        quotaService.consumeWithReserve(userId, quotaType, reserveAllowed);
+        // Этот endpoint заменяет весь маршрут, поэтому даже regenerate=true — FULL.
+        // Частичное перестроение будет отдельной операцией со своим набором дней.
+        java.time.LocalDate reservedDay = quotaService.reserveFullGeneration(userId);
 
         Pace pace = trip.getPace() == null ? Pace.MODERATE : trip.getPace();
         boolean withChildren = trip.getChildrenCount() > 0;
@@ -117,12 +120,16 @@ public class AiJobService {
                 trip.getCurrency(), trip.getInterests(),
                 new RoutePreferences(pace, withChildren, maxWalkingKm, trip.getTransportPreference(),
                         PacePolicy.of(pace, paceSettings, jsonMapper)),
-                regenerate, fetchWeather(trip));
+                regenerate, null);
 
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
         job.setStatus(AiJobStatus.PENDING);
-        job.setJobType(jobType);
+        job.setJobType(JobType.FULL);
+        if (reservedDay != null) {
+            job.setReservedQuotaDay(reservedDay);
+            job.setReservedQuotaUserId(userId);
+        }
         job.setRequestPayload(jsonMapper.writeValueAsString(aiRequest));
         if (trip.getStatus() == TripStatus.DRAFT) {
             trip.setStatus(TripStatus.PLANNING);
@@ -131,14 +138,6 @@ public class AiJobService {
         }
         job.setExpectedRouteVersion(trip.getVersion());
         return jobRepository.saveAndFlush(job);
-    }
-
-    /** Резерв путешественника (0.9): календарь поездки определяет право на резерв. */
-    private boolean reserveActive(Trip trip) {
-        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
-        boolean coversToday = !today.isBefore(trip.getStartDate()) && !today.isAfter(trip.getEndDate());
-        return coversToday && trip.getStatus() != TripStatus.ARCHIVED
-                && trip.getStatus() != TripStatus.CANCELED;
     }
 
     @Transactional(readOnly = true)
@@ -154,56 +153,110 @@ public class AiJobService {
         return jsonMapper.readValue(job.getWarnings(), new TypeReference<List<String>>() {});
     }
 
+    public record ClaimedJob(Long id, String payload) { }
+
+    /** Атомарный захват старейшей зафиксированной задачи, общий лимит для всех worker. */
     @Transactional
-    public Optional<String> start(Long jobId) {
-        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
-        if (job == null || job.getStatus() != AiJobStatus.PENDING) return Optional.empty();
+    public Optional<ClaimedJob> claimNext() {
+        if (!queueGuard.hasWorkerSlot()) return Optional.empty();
+        var ref = jobRepository.findFirstByStatusOrderByCreatedAtAscIdAsc(AiJobStatus.PENDING).orElse(null);
+        if (ref == null) return Optional.empty();
+        Trip trip = tripRepository.findByIdForUpdate(ref.getTripId()).orElse(null);
+        AiGenerationJob job = jobRepository.findByIdForUpdate(ref.getId()).orElse(null);
+        if (trip == null || job == null || job.getStatus() != AiJobStatus.PENDING) return Optional.empty();
+        if (pendingExpired(job)) {
+            finishFailed(job, trip, "QUEUE_TIMEOUT: превышено время ожидания задачи", null);
+            return Optional.empty();
+        }
+        if (!trip.getStatus().isRouteEditable()
+                || !java.util.Objects.equals(job.getExpectedRouteVersion(), trip.getVersion())) {
+            finishFailed(job, trip, "ROUTE_CHANGED: поездка изменена до запуска генерации", null);
+            return Optional.empty();
+        }
         job.setStatus(AiJobStatus.RUNNING);
-        job.setStartedAt(LocalDateTime.now(ZoneOffset.UTC));
-        return Optional.of(job.getRequestPayload());
+        job.setStartedAt(now());
+        // Резерв превращается в расход, повторный worker именно эту задачу не захватит.
+        job.setReservedQuotaDay(null);
+        job.setReservedQuotaUserId(null);
+        return Optional.of(new ClaimedJob(job.getId(), job.getRequestPayload()));
+    }
+
+    @Transactional(readOnly = true)
+    public void requireCurrent(Long jobId) {
+        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
+        if (job == null || job.getStatus() != AiJobStatus.RUNNING) {
+            throw new RouteChangedException("JOB_NOT_RUNNING: задача больше не исполняется");
+        }
+        if (executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
+        if (tripRepository.findById(job.getTripId())
+                .filter(t -> t.getStatus().isRouteEditable())
+                .filter(t -> java.util.Objects.equals(t.getVersion(), job.getExpectedRouteVersion())).isEmpty()) {
+            throw new RouteChangedException("ROUTE_CHANGED: поездка изменилась во время генерации");
+        }
     }
 
     @Transactional
     public void fail(Long jobId, String message) { fail(jobId, message, null); }
 
-    public void failWithReason(Long jobId, String reason, String rawResponse) { fail(jobId, reason, rawResponse); }
-
     @Transactional
     public void fail(Long jobId, String message, String rawResponse) {
-        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
+        Long tripId = jobRepository.findTripId(jobId).orElse(null);
+        if (tripId == null) return;
+        Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
+        AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
         if (job == null || !ACTIVE.contains(job.getStatus())) return;
-        job.setStatus(AiJobStatus.FAILED);
-        job.setErrorMessage(message.length() > MAX_ERROR_LENGTH ? message.substring(0, MAX_ERROR_LENGTH) : message);
-        if (rawResponse != null) job.setResponsePayload(rawResponse);
-        job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
-        tripRepository.findById(job.getTripId()).ifPresent(trip -> {
-            if (trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
-        });
+        finishFailed(job, trip, message, rawResponse);
     }
 
+    /** Кандидаты timeout могут устареть; состояние и срок проверяются повторно под блокировками. */
     @Transactional
-    public boolean failStale(Long jobId, Long tripId, String message) {
-        Optional<Trip> trip = tripRepository.findByIdForUpdate(tripId);
-        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
-        if (job == null || !ACTIVE.contains(job.getStatus())) return false;
-        job.setStatus(AiJobStatus.FAILED);
-        job.setErrorMessage(message);
-        job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
-        trip.ifPresent(t -> { if (t.getStatus() == TripStatus.PLANNING) t.setStatus(TripStatus.DRAFT); });
-        return true;
+    public boolean failExpired(Long jobId, Long tripId) {
+        Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
+        AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
+        if (job == null) return false;
+        if (job.getStatus() == AiJobStatus.PENDING && pendingExpired(job)) {
+            finishFailed(job, trip, "QUEUE_TIMEOUT: превышено время ожидания задачи", null);
+            return true;
+        }
+        if (job.getStatus() == AiJobStatus.RUNNING && executionExpired(job)) {
+            // Не отправляем запрос повторно: факт вызова поставщика пока не сверяется с журналом расходов.
+            finishFailed(job, trip, "JOB_TIMEOUT: превышено время исполнения задачи", null);
+            return true;
+        }
+        return false;
     }
 
-    private WeatherForecast fetchWeather(Trip trip) {
-        try {
-            WeatherForecast forecast = weatherClient.getForecast(
-                    trip.getCityLatitude(), trip.getCityLongitude(),
-                    trip.getStartDate(), trip.getEndDate());
-            if (forecast == null) log.info("Погода для поездки {}: недоступна", trip.getId());
-            else log.info("Погода для поездки {}: {} дней", trip.getId(), forecast.days().size());
-            return forecast;
-        } catch (Exception e) {
-            log.warn("Погода для поездки {}: {}. AI продолжит без погоды", trip.getId(), e.getMessage());
-            return null;
-        }
+    @Transactional(readOnly = true)
+    public List<AiGenerationJobRepository.JobRef> expiredCandidates() {
+        LocalDateTime time = now();
+        var result = new java.util.ArrayList<>(jobRepository.findByStatusAndCreatedAtLessThanEqual(
+                AiJobStatus.PENDING, time.minusSeconds(queueTimeoutSeconds)));
+        result.addAll(jobRepository.findByStatusAndStartedAtLessThanEqual(
+                AiJobStatus.RUNNING, time.minusSeconds(executionTimeoutSeconds)));
+        return result;
     }
+
+    public boolean executionExpired(AiGenerationJob job) {
+        return job.getStartedAt() == null || !job.getStartedAt().plusSeconds(executionTimeoutSeconds).isAfter(now());
+    }
+
+    private boolean pendingExpired(AiGenerationJob job) {
+        return !job.getCreatedAt().plusSeconds(queueTimeoutSeconds).isAfter(now());
+    }
+
+    private void finishFailed(AiGenerationJob job, Trip trip, String message, String rawResponse) {
+        if (job.getStatus() == AiJobStatus.PENDING && job.getReservedQuotaDay() != null) {
+            quotaService.releaseFullGeneration(job.getReservedQuotaUserId(), job.getReservedQuotaDay());
+            job.setReservedQuotaDay(null);
+            job.setReservedQuotaUserId(null);
+        }
+        job.setStatus(AiJobStatus.FAILED);
+        String reason = message == null ? "Ошибка генерации" : message;
+        job.setErrorMessage(reason.length() > MAX_ERROR_LENGTH ? reason.substring(0, MAX_ERROR_LENGTH) : reason);
+        if (rawResponse != null) job.setResponsePayload(rawResponse);
+        job.setFinishedAt(now());
+        if (trip != null && trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
+    }
+
+    private static LocalDateTime now() { return LocalDateTime.now(ZoneOffset.UTC); }
 }

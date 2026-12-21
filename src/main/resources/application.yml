@@ -80,6 +80,8 @@ app:
   generation:
     max-concurrent: 2
     max-waiting: 20
+    queue-timeout-seconds: 300
+    poll-interval-ms: 1000
     server-rules-fallback: true
 
   # OPS-контур (НФТ-007): отдельная роль, allowlist IP, обязательный TOTP
@@ -100,7 +102,7 @@ app:
     refresh-token-ttl-days: ${JWT_REFRESH_TTL_DAYS}
 
   ai:
-    job-timeout-seconds: ${AI_JOB_TIMEOUT_SECONDS}
+    job-timeout-seconds: ${AI_JOB_TIMEOUT_SECONDS:600}
     chat-timeout-seconds: ${AI_CHAT_TIMEOUT_SECONDS}
     base-url: ${AI_BASE_URL}
     api-key: ${AI_API_KEY}

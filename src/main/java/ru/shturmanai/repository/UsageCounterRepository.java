@@ -41,6 +41,15 @@ public interface UsageCounterRepository extends JpaRepository<UsageCounter, Usag
                          @org.springframework.data.repository.query.Param("amount") int amount,
                          @org.springframework.data.repository.query.Param("limit") int limit);
 
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(value = """
+            UPDATE usage_counters SET value = value - 1, updated_at = NOW()
+            WHERE scope = 'USER' AND subject_id = :userId AND period_type = 'DAY'
+              AND period_start = :day AND metric = 'FULL_GENERATION' AND value > 0
+            """, nativeQuery = true)
+    int releaseFullGeneration(@org.springframework.data.repository.query.Param("userId") Long userId,
+                              @org.springframework.data.repository.query.Param("day") LocalDate day);
+
     /** Текущее значение счётчика (0, если записи нет). */
     @org.springframework.data.jpa.repository.Query(value = """
             SELECT COALESCE(value, 0) FROM usage_counters
