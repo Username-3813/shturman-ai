@@ -104,6 +104,12 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.UNPROCESSABLE_CONTENT, ex.getMessage(), request, List.of());
     }
 
+    @ExceptionHandler(AccountAccessException.class)
+    public ResponseEntity<ErrorResponse> handleAccountAccess(AccountAccessException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(codedError(HttpStatus.FORBIDDEN, ex.getCode(), ex.getMessage(), request));
+    }
+
     @ExceptionHandler(ProviderBudgetException.class)
     public ResponseEntity<ErrorResponse> handleProviderBudget(ProviderBudgetException ex, HttpServletRequest request) {
         HttpStatus status = ex.getRetryAfterSeconds() == null ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.TOO_MANY_REQUESTS;

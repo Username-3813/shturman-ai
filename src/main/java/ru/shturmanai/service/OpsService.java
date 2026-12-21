@@ -2,6 +2,8 @@ package ru.shturmanai.service;
 
 import org.springframework.stereotype.Service;
 import ru.shturmanai.service.provider.ProviderBudgetLock;
+import ru.shturmanai.service.auth.AuthSecurityLock;
+import ru.shturmanai.exception.BadRequestException;
 import ru.shturmanai.service.provider.ProviderBudgetPolicy;
 import org.springframework.transaction.annotation.Transactional;
 import ru.shturmanai.entity.AppSetting;
@@ -31,16 +33,18 @@ public class OpsService {
     private final AppSettingHistoryRepository historyRepository;
     private final AuditService auditService;
     private final ProviderBudgetLock budgetLock;
+    private final AuthSecurityLock authLock;
 
     public OpsService(ServiceSwitchRepository switchRepository,
                       AppSettingRepository settingRepository,
                       AppSettingHistoryRepository historyRepository,
-                      AuditService auditService, ProviderBudgetLock budgetLock) {
+                      AuditService auditService, ProviderBudgetLock budgetLock, AuthSecurityLock authLock) {
         this.switchRepository = switchRepository;
         this.settingRepository = settingRepository;
         this.historyRepository = historyRepository;
         this.auditService = auditService;
         this.budgetLock = budgetLock;
+        this.authLock = authLock;
     }
 
     // ------------------------------------------------------------------
@@ -69,6 +73,10 @@ public class OpsService {
     public ServiceSwitch setSwitch(Long operatorId, ServiceSwitch.Service service,
                                    boolean enabled, String reason) {
         budgetLock.acquire();
+        if (service == ServiceSwitch.Service.REGISTRATION) {
+            if (reason == null || reason.isBlank() || reason.length() > 500) throw new BadRequestException("Укажи причину изменения регистрации");
+            authLock.acquire();
+        }
         ServiceSwitch sw = switchRepository.findById(service).orElseGet(() -> {
             ServiceSwitch fresh = new ServiceSwitch();
             fresh.setService(service);
@@ -111,6 +119,20 @@ public class OpsService {
         if (key.startsWith(ProviderBudgetPolicy.PREFIX)) {
             ProviderBudgetPolicy.validateSetting(key, value, reason);
             budgetLock.acquire();
+        }
+        if (key.startsWith("app.auth.") || key.startsWith("app.rate-limit.")) {
+            if (!key.matches("app\\.auth\\.(captcha|mail)\\.(day|month)-limit")
+                    && !key.equals("app.auth.new-account-requests-before-check")
+                    && !key.matches("app\\.rate-limit\\.(login-per-minute|register-per-minute|register-per-hour|refresh-per-minute|mail-per-address-hour|mail-per-ip-hour|places-per-minute)")) {
+                throw new BadRequestException("Неизвестный параметр защиты регистрации");
+            }
+            try {
+                int n = Integer.parseInt(value.trim());
+                if (n <= 0 || n > (key.equals("app.auth.new-account-requests-before-check") ? 10000 : 1000000)
+                        || reason == null || reason.isBlank() || reason.length() > 500) throw new NumberFormatException();
+            } catch (RuntimeException e) { throw new BadRequestException("Укажи допустимый положительный лимит и причину"); }
+            budgetLock.acquire();
+            authLock.acquire();
         }
         AppSetting setting = settingRepository.findByKey(key).orElseGet(() -> {
             AppSetting fresh = new AppSetting();

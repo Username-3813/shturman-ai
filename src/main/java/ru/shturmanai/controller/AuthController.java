@@ -6,6 +6,11 @@ import ru.shturmanai.dto.request.RegisterRequest;
 import ru.shturmanai.dto.response.TokenResponse;
 import ru.shturmanai.service.AuthService;
 import ru.shturmanai.service.RateLimitService;
+import ru.shturmanai.security.ClientIpResolver;
+import ru.shturmanai.service.auth.CaptchaService;
+import ru.shturmanai.service.auth.CaptchaAction;
+import ru.shturmanai.service.auth.EmailVerificationService;
+import ru.shturmanai.exception.ExternalServiceException;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -28,14 +33,22 @@ public class AuthController {
     private final AuthService authService;
     private final RateLimitService rateLimitService;
 
-    public AuthController(AuthService authService, RateLimitService rateLimitService) {
+    private final ClientIpResolver ipResolver;
+    private final CaptchaService captcha;
+    private final EmailVerificationService email;
+
+    public AuthController(AuthService authService, RateLimitService rateLimitService, ClientIpResolver ipResolver,
+                          CaptchaService captcha, EmailVerificationService email) {
         this.authService = authService;
         this.rateLimitService = rateLimitService;
+        this.ipResolver = ipResolver;
+        this.captcha = captcha;
+        this.email = email;
     }
 
     @PostMapping("/register")
     @Operation(summary = "Регистрация",
-            description = "Создает пользователя и сразу возвращает пару токенов")
+            description = "Проверяет CAPTCHA и создаёт неподтверждённый аккаунт. Затем требуется подтверждение email")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "Пользователь создан"),
             @ApiResponse(responseCode = "400", description = "Некорректные данные запроса"),
@@ -43,7 +56,11 @@ public class AuthController {
     })
     public ResponseEntity<TokenResponse> register(@Valid @RequestBody RegisterRequest request,
                                               HttpServletRequest httpRequest) {
-    rateLimitService.checkRegister(httpRequest.getRemoteAddr());
+        String ip = ipResolver.resolve(httpRequest);
+        rateLimitService.checkRegister(ip);
+        rateLimitService.requireRegistrationEnabled();
+        if (!email.ready()) throw new ExternalServiceException("Регистрация временно закрыта");
+        captcha.verify(CaptchaAction.REGISTER, request.captchaToken(), ip);
         return ResponseEntity.status(HttpStatus.CREATED).body(authService.register(request));
     }
 
@@ -55,7 +72,7 @@ public class AuthController {
     })
     public ResponseEntity<TokenResponse> login(@Valid @RequestBody LoginRequest request,
                                            HttpServletRequest httpRequest) {
-    rateLimitService.checkLogin(httpRequest.getRemoteAddr());
+    rateLimitService.checkLogin(ipResolver.resolve(httpRequest), request.email());
         return ResponseEntity.ok(authService.login(request));
     }
 
@@ -66,7 +83,8 @@ public class AuthController {
             @ApiResponse(responseCode = "200", description = "Новая пара токенов"),
             @ApiResponse(responseCode = "401", description = "Refresh-токен недействителен")
     })
-    public ResponseEntity<TokenResponse> refresh(@Valid @RequestBody RefreshTokenRequest request) {
+    public ResponseEntity<TokenResponse> refresh(@Valid @RequestBody RefreshTokenRequest request, HttpServletRequest httpRequest) {
+        rateLimitService.checkRefresh(ipResolver.resolve(httpRequest));
         return ResponseEntity.ok(authService.refresh(request.refreshToken()));
     }
 

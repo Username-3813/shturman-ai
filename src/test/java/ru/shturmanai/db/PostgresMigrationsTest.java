@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Интеграционная проверка миграций Flyway на настоящем PostgreSQL (НФТ-032, этап 1 ТЗ 5.0).
- * Все миграции V1…V18 должны накатываться с нуля, повторный запуск идемпотентен,
+ * Все миграции V1…V19 должны накатываться с нуля, повторный запуск идемпотентен,
  * схема содержит ожидаемые таблицы и ограничения.
  */
 class PostgresMigrationsTest {
@@ -55,8 +55,8 @@ class PostgresMigrationsTest {
     void allMigrationsApplyOnFreshDatabase() {
         Flyway flyway = flyway("m_test_fresh");
         var result = flyway.migrate();
-        assertEquals(18, result.migrationsExecuted,
-                "Все 18 миграций должны примениться на чистой базе (V1…V18)");
+        assertEquals(19, result.migrationsExecuted,
+                "Все 19 миграций должны примениться на чистой базе (V1…V19)");
 
         // Повторный запуск ничего не применяет (идемпотентность применения)
         var rerun = flyway.migrate();
@@ -74,7 +74,7 @@ class PostgresMigrationsTest {
                 "export_files", "day_weather", "packing_items", "weather_advices",
                 "trip_members", "invitations", "expenses", "usage_counters",
                 "idempotency_records", "app_settings", "app_settings_history",
-                "service_switches", "audit_events", "provider_usage", "provider_budget_thresholds"}) {
+                "service_switches", "audit_events", "provider_usage", "provider_budget_thresholds", "auth_attempts", "captcha_uses", "email_verifications", "account_restrictions"}) {
             assertTrue(tables.contains(expected), "Отсутствует таблица " + expected);
         }
     }

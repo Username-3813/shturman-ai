@@ -16,9 +16,10 @@ public record UserResponse(
         String fullName,
 
         @Schema(description = "Роль", example = "USER")
-        String role
+        String role,
+        boolean emailVerified
 ) {
     public static UserResponse from(User user) {
-        return new UserResponse(user.getId(), user.getEmail(), user.getFullName(), user.getRole().name());
+        return new UserResponse(user.getId(), user.getEmail(), user.getFullName(), user.getRole().name(), user.getEmailVerifiedAt() != null);
     }
 }

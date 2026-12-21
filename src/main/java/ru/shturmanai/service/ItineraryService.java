@@ -1,6 +1,7 @@
 package ru.shturmanai.service;
 
 import ru.shturmanai.dto.request.GenerateItineraryRequest;
+import ru.shturmanai.service.auth.AccountRiskService;
 import ru.shturmanai.dto.response.DayResponse;
 import ru.shturmanai.dto.response.ItineraryResponse;
 import ru.shturmanai.dto.response.GenerateJobResponse;
@@ -30,19 +31,21 @@ public class ItineraryService {
     private final DayService dayService;
     private final SwitchService switchService;
     private final IdempotencyService idempotencyService;
+    private final AccountRiskService risks;
 
     public ItineraryService(AiJobService aiJobService,
                             AiGenerationJobRepository jobRepository,
                             TripService tripService,
                             DayService dayService,
                             SwitchService switchService,
-                            IdempotencyService idempotencyService) {
+                            IdempotencyService idempotencyService, AccountRiskService risks) {
         this.aiJobService = aiJobService;
         this.jobRepository = jobRepository;
         this.tripService = tripService;
         this.dayService = dayService;
         this.switchService = switchService;
         this.idempotencyService = idempotencyService;
+        this.risks = risks;
     }
 
     public GenerateJobResponse startGeneration(Long userId, Long tripId, GenerateItineraryRequest request,
@@ -50,6 +53,7 @@ public class ItineraryService {
         // Повтор должен пройти актуальную проверку доступа, но не проверку вместимости или статуса.
         Trip trip = tripService.getOwned(userId, tripId);
         if (!userId.equals(trip.getOwnerId())) throw new ForbiddenException("Генерация доступна владельцу поездки");
+        risks.requireEligible(userId);
         return idempotencyService.execute(userId, "POST:/trips/itinerary/generate", idempotencyKey,
                 new IdempotencyService.TargetRequest(tripId, request), GenerateJobResponse.class, 202,
                 () -> {

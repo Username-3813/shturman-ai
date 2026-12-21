@@ -5,19 +5,13 @@ import ru.shturmanai.entity.User;
 import ru.shturmanai.repository.UserRepository;
 import ru.shturmanai.security.AuthUser;
 
-import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.util.List;
-import java.util.Locale;
 
 /**
  * Защита OPS-контура (ТЗ 5.0, НФТ-007, НФТ-008, КА-042):
@@ -33,16 +27,18 @@ public class OpsAccessFilter extends OncePerRequestFilter {
 
     private final TotpService totpService;
     private final UserRepository userRepository;
-    private final List<String> allowlist;
+    private final String allowlist;
+    private final ClientIpResolver ipResolver;
     private final boolean totpRequired;
 
     public OpsAccessFilter(TotpService totpService,
                            UserRepository userRepository,
                            String allowlist,
-                           boolean totpRequired) {
+                           boolean totpRequired, ClientIpResolver ipResolver) {
         this.totpService = totpService;
         this.userRepository = userRepository;
-        this.allowlist = List.of(allowlist.split(","));
+        this.allowlist = allowlist;
+        this.ipResolver = ipResolver;
         this.totpRequired = totpRequired;
     }
 
@@ -55,10 +51,10 @@ public class OpsAccessFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        String clientIp = clientAddress(request);
+        String clientIp = ipResolver.resolve(request);
 
         // 1. Allowlist IP
-        if (!isAllowed(clientIp)) {
+        if (!ClientIpResolver.allowed(clientIp, allowlist)) {
             deny(response, HttpStatus.FORBIDDEN, "Доступ к OPS разрешён только с доверенных адресов");
             return;
         }
@@ -94,56 +90,6 @@ public class OpsAccessFilter extends OncePerRequestFilter {
     private boolean isOps(User user) {
         return user.getRole() == ru.shturmanai.entity.Role.OPS
                 || user.getRole() == ru.shturmanai.entity.Role.ADMIN;
-    }
-
-    private String clientAddress(HttpServletRequest request) {
-        // НФТ-044: приложение принимает сведения об исходном IP только от доверенного прокси.
-        // Allowlist доверенных прокси совпадает с allowlist OPS, поэтому за его пределами
-        // X-Forwarded-For не используется.
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            String first = forwarded.split(",")[0].trim();
-            if (isAllowed(first)) {
-                return first;
-            }
-        }
-        return request.getRemoteAddr();
-    }
-
-    private boolean isAllowed(String address) {
-        if (address == null || address.isBlank()) return false;
-        for (String cidr : allowlist) {
-            String entry = cidr.trim();
-            if (entry.isEmpty()) continue;
-            try {
-                if (entry.contains("/")) {
-                    String[] parts = entry.split("/");
-                    InetAddress network = InetAddress.getByName(parts[0]);
-                    InetAddress candidate = InetAddress.getByName(address);
-                    int prefix = Integer.parseInt(parts[1]);
-                    if (matches(network, candidate, prefix)) return true;
-                } else if (InetAddress.getByName(entry).getHostAddress().equals(address)) {
-                    return true;
-                }
-            } catch (Exception ignored) {
-                // некорректная запись allowlist не открывает доступ
-            }
-        }
-        return false;
-    }
-
-    private boolean matches(InetAddress network, InetAddress candidate, int prefix) {
-        byte[] netBytes = network.getAddress();
-        byte[] candBytes = candidate.getAddress();
-        if (netBytes.length != candBytes.length) return false;
-        int fullBytes = prefix / 8;
-        for (int i = 0; i < fullBytes; i++) {
-            if (netBytes[i] != candBytes[i]) return false;
-        }
-        int restBits = prefix % 8;
-        if (restBits == 0) return true;
-        int mask = 0xFF << (8 - restBits);
-        return (netBytes[fullBytes] & mask) == (candBytes[fullBytes] & mask);
     }
 
     private void deny(HttpServletResponse response, HttpStatus status, String message) throws IOException {

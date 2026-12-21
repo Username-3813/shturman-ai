@@ -66,6 +66,7 @@ public class SwitchService {
             case AI -> new ExternalServiceException("AI временно недоступен. Повтори позже");
             case PLACES -> new ExternalServiceException("Поиск мест временно недоступен");
             case GEOCODER -> new ExternalServiceException("Геокодер временно недоступен");
+            case REGISTRATION -> new ExternalServiceException("Регистрация временно закрыта");
             case WEATHER -> new ExternalServiceException("Погода временно недоступна");
             case GENERATION, EXPORT_PDF -> new BusinessRuleException(
                     "Функция «" + service.label() + "» временно отключена администратором");

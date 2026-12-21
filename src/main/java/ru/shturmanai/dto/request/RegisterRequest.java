@@ -25,6 +25,10 @@ public record RegisterRequest(
         @Schema(description = "Полное имя", example = "Иван Иванов")
         @NotBlank(message = "не должно быть пустым")
         @Size(max = 255, message = "не должно быть длиннее 255 символов")
-        String fullName
+        String fullName,
+
+        @NotBlank(message = "пройди CAPTCHA")
+        @Size(max = 4096)
+        String captchaToken
 ) {
 }

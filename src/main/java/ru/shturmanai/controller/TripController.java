@@ -33,10 +33,13 @@ public class TripController {
     private final TripService tripService;
     private final ru.shturmanai.service.TripAccessService tripAccessService;
 
+    private final ru.shturmanai.service.auth.AccountRiskService risks;
+
     public TripController(TripService tripService,
-                          ru.shturmanai.service.TripAccessService tripAccessService) {
+                          ru.shturmanai.service.TripAccessService tripAccessService, ru.shturmanai.service.auth.AccountRiskService risks) {
         this.tripService = tripService;
         this.tripAccessService = tripAccessService;
+        this.risks = risks;
     }
 
     private TripResponse withRole(Long userId, ru.shturmanai.entity.Trip trip) {
@@ -56,6 +59,7 @@ public class TripController {
     public ResponseEntity<TripResponse> create(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
             @Valid @RequestBody CreateTripRequest request) {
+        risks.requireEligible(authUser.id());
         TripResponse response = TripResponse.from(tripService.create(authUser.id(), request));
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }

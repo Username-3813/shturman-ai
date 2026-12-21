@@ -45,6 +45,11 @@ public class User {
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
 
+    @Column(name = "email_verified_at", insertable = false, updatable = false)
+    private LocalDateTime emailVerifiedAt;
+
+    public LocalDateTime getEmailVerifiedAt() { return emailVerifiedAt; }
+
     @PrePersist
     void onCreate() {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);

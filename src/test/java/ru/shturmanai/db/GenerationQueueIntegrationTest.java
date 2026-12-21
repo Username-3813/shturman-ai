@@ -85,9 +85,10 @@ class GenerationQueueIntegrationTest {
 
     @BeforeEach
     void clear() {
-        jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds RESTART IDENTITY CASCADE");
+        jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions RESTART IDENTITY CASCADE");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%'");
-        jdbc.update("UPDATE service_switches SET enabled=true");
+        jdbc.update("UPDATE service_switches SET enabled=(service<>'REGISTRATION')");
+        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%'");
     }
 
     private void budgetSetting(String name, String value) {
@@ -239,10 +240,185 @@ class GenerationQueueIntegrationTest {
         assertEquals(2, callCount());
     }
 
+    private void authSetting(String key, String value) {
+        jdbc.update("""
+                INSERT INTO app_settings(key,value,value_type,version,updated_at)
+                VALUES (?,?,'STRING',1,NOW()) ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                """, key, value);
+    }
+
+    private ru.shturmanai.service.RateLimitService authLimits() {
+        return app.getBean(ru.shturmanai.service.RateLimitService.class);
+    }
+
+    private ru.shturmanai.service.auth.AccountRiskService risks() {
+        return app.getBean(ru.shturmanai.service.auth.AccountRiskService.class);
+    }
+
+    private void unverify(long id) { jdbc.update("UPDATE users SET email_verified_at=NULL WHERE id=?", id); }
+    private void makeNew(long id) {
+        jdbc.update("UPDATE users SET email_verified_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=?", id);
+    }
+
+    private ru.shturmanai.service.auth.CaptchaService fakeCaptcha(AtomicInteger calls) {
+        authSetting("app.auth.captcha.day-limit", "100");
+        authSetting("app.auth.captcha.month-limit", "100");
+        return new ru.shturmanai.service.auth.CaptchaService(new ru.shturmanai.service.auth.CaptchaVerifier() {
+            @Override public boolean ready(ru.shturmanai.service.auth.CaptchaAction a) { return true; }
+            @Override public String siteKey(ru.shturmanai.service.auth.CaptchaAction a) { return "test-site"; }
+            @Override public void verify(ru.shturmanai.service.auth.CaptchaAction a, String token, String ip) {
+                calls.incrementAndGet();
+                if (token.startsWith("bad")) throw new ru.shturmanai.exception.BadRequestException("TEST: invalid CAPTCHA");
+            }
+        }, authLimits());
+    }
+
+    @Test
+    void registrationWindowIsSharedAndIndependentOfRequestRollback() throws Exception {
+        try (var pool = Executors.newFixedThreadPool(6)) {
+            var barrier = new CyclicBarrier(6);
+            var results = new ArrayList<Future<Boolean>>();
+            for (int i=0;i<6;i++) results.add(pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                try { authLimits().checkRegister("192.0.2.1"); return true; }
+                catch (ru.shturmanai.exception.TooManyRequestsException e) { return false; }
+            }));
+            int accepted = 0;
+            for (var result : results) if (result.get(20, TimeUnit.SECONDS)) accepted++;
+            assertEquals(3, accepted);
+        }
+        jdbc.update("UPDATE auth_attempts SET created_at=clock_timestamp()-interval '2 minutes'");
+        authLimits().checkRegister("192.0.2.1");
+        authLimits().checkRegister("192.0.2.1");
+        assertThrows(ru.shturmanai.exception.TooManyRequestsException.class,
+                () -> authLimits().checkRegister("192.0.2.1"));
+        authLimits().checkRegister("192.0.2.2");
+        assertEquals(6, jdbc.queryForObject("SELECT COUNT(*)::int FROM auth_attempts WHERE metric='REGISTER_IP_HOUR'", Integer.class));
+    }
+
+    @Test
+    void loginIdentifierLimitIsSharedAcrossAddressesAndNormalized() {
+        for (int i=1;i<=5;i++) authLimits().checkLogin("192.0.2."+i, "User@example.com");
+        assertThrows(ru.shturmanai.exception.TooManyRequestsException.class, () ->
+                authLimits().checkLogin("192.0.2.99", "user@example.com"));
+        authLimits().checkLogin("192.0.2.99", "other@example.com");
+    }
+
+    @Test
+    void captchaProofMustBeVerifiedForCorrectActionAndCannotBeReused() {
+        var calls = new AtomicInteger();
+        var captcha = fakeCaptcha(calls);
+        var register = ru.shturmanai.service.auth.CaptchaAction.REGISTER;
+        var auth = app.getBean(ru.shturmanai.service.AuthService.class);
+        var request = new ru.shturmanai.dto.request.RegisterRequest("register@test.example", "Pass1234", "Test", "test-token");
+        assertThrows(ru.shturmanai.exception.ExternalServiceException.class, () -> captcha.verify(register, "test-token", "192.0.2.1"));
+        assertEquals(0, calls.get());
+        jdbc.update("UPDATE service_switches SET enabled=true WHERE service='REGISTRATION'");
+        assertThrows(ru.shturmanai.exception.BadRequestException.class, () -> auth.register(request));
+        assertThrows(ru.shturmanai.exception.BadRequestException.class,
+                () -> captcha.verify(register, "bad-token", "192.0.2.1"));
+        assertThrows(ru.shturmanai.exception.BadRequestException.class,
+                () -> captcha.verify(register, "bad-token", "192.0.2.1"));
+        captcha.verify(ru.shturmanai.service.auth.CaptchaAction.RISK_CHECK, "test-token", "192.0.2.1");
+        assertThrows(ru.shturmanai.exception.BadRequestException.class, () -> auth.register(request));
+        captcha.verify(register, "verified-token", "192.0.2.1");
+        auth.register(new ru.shturmanai.dto.request.RegisterRequest("register@test.example", "Pass1234", "Test", "verified-token"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*)::int FROM users WHERE email_verified_at IS NULL", Integer.class));
+        assertThrows(ru.shturmanai.exception.BadRequestException.class,
+                () -> captcha.verify(register, "verified-token", "192.0.2.1"));
+        assertThrows(ru.shturmanai.exception.BadRequestException.class,
+                () -> auth.register(new ru.shturmanai.dto.request.RegisterRequest("other@test.example", "Pass1234", "Test", "verified-token")));
+        assertEquals(3, calls.get());
+    }
+
+    @Test
+    void emailProofIsBoundToUserExpiresAndMailQuotaCommitsBeforeSend() {
+        authSetting("app.auth.mail.day-limit", "2");
+        authSetting("app.auth.mail.month-limit", "2");
+        var token = new java.util.concurrent.atomic.AtomicReference<String>();
+        var deliveries = new AtomicInteger();
+        var service = new ru.shturmanai.service.auth.EmailVerificationService(
+                app.getBean(ru.shturmanai.service.auth.EmailVerificationStore.class),
+                new ru.shturmanai.service.auth.VerificationMailSender() {
+                    @Override public boolean ready() { return true; }
+                    @Override public void send(String email, String raw) {
+                        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*)::int FROM email_verifications WHERE token_hash=?",
+                                Integer.class, ru.shturmanai.service.auth.AuthHashes.token(raw)));
+                        token.set(raw);
+                        deliveries.incrementAndGet();
+                    }
+                }, authLimits());
+        long first = user(), second = user(), third = user();
+        unverify(first); unverify(second); unverify(third);
+        service.send(first, "192.0.2.1");
+        String original = token.get();
+        assertNotEquals(original, jdbc.queryForObject("SELECT token_hash FROM email_verifications WHERE user_id=?", String.class, first));
+        assertThrows(ru.shturmanai.exception.TooManyRequestsException.class, () -> service.send(first, "192.0.2.1"));
+        assertThrows(ru.shturmanai.exception.BadRequestException.class, () -> service.verify(second, "192.0.2.2", original));
+        service.verify(first, "192.0.2.1", original);
+        assertEquals(ru.shturmanai.service.auth.AccountRiskService.Category.NEW, risks().requireEligible(first));
+        assertThrows(ru.shturmanai.exception.BadRequestException.class, () -> service.verify(first, "192.0.2.1", original));
+        service.send(second, "192.0.2.2");
+        jdbc.update("UPDATE email_verifications SET expires_at=clock_timestamp()-interval '1 second' WHERE user_id=?", second);
+        assertThrows(ru.shturmanai.exception.BadRequestException.class, () -> service.verify(second, "192.0.2.2", token.get()));
+        assertThrows(ru.shturmanai.exception.TooManyRequestsException.class, () -> service.send(third, "192.0.2.3"));
+        assertEquals(2, deliveries.get());
+    }
+
+    @Test
+    void unverifiedAccountCannotEnqueueOrSpendAndNewAccountsShareTwentyPercent() {
+        configureBudget(1000, 1000);
+        long owner = user(), other = user(), third = user(), regular = user();
+        unverify(owner);
+        long tripId = trip(owner);
+        var denied = new ProviderCallContext(owner, null);
+        assertThrows(ru.shturmanai.exception.AccountAccessException.class,
+                () -> denied.call(() -> gate().execute(ProviderOperation.DGIS_PLACES, () -> fail("unverified account"))));
+        assertThrows(ru.shturmanai.exception.AccountAccessException.class,
+                () -> enqueue(owner, tripId, key()));
+        assertEquals(0, quota(owner));
+        makeNew(owner); makeNew(other); makeNew(third);
+        for (long id : List.of(owner, other, third)) new ProviderCallContext(id, null).run(() ->
+                gate().execute(ProviderOperation.DGIS_PLACES, () -> "ok"));
+        assertThrows(ProviderBudgetException.class, () -> denied.call(() ->
+                gate().execute(ProviderOperation.DGIS_PLACES, () -> fail("new cohort cap"))));
+        new ProviderCallContext(regular, null).run(() -> gate().execute(ProviderOperation.DGIS_PLACES, () -> "ok"));
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*)::int FROM provider_usage WHERE account_category='NEW'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*)::int FROM provider_usage WHERE account_category='REGULAR'", Integer.class));
+    }
+
+    @Test
+    void repeatedNewAccountCallsRequireRiskProofAndOpsBlockCannotBeClearedByCaptcha() {
+        configureBudget(1000, 1000);
+        authSetting("app.auth.new-account-requests-before-check", "1");
+        long owner = user(), operator = user();
+        makeNew(owner);
+        var ctx = new ProviderCallContext(owner, null);
+        ctx.run(() -> gate().execute(ProviderOperation.DGIS_PLACES, () -> "ok"));
+        var denied = assertThrows(ru.shturmanai.exception.AccountAccessException.class,
+                () -> ctx.call(() -> gate().execute(ProviderOperation.DGIS_PLACES, () -> fail("risk check"))));
+        assertEquals("CAPTCHA_REQUIRED", denied.getCode());
+        var challenge = risks().challengeId(owner);
+        var captcha = fakeCaptcha(new AtomicInteger());
+        captcha.verify(ru.shturmanai.service.auth.CaptchaAction.RISK_CHECK, "risk-token", "192.0.2.2");
+        risks().clearAfterCaptcha(owner, challenge, "risk-token");
+        ctx.run(() -> gate().execute(ProviderOperation.DGIS_PLACES, () -> "ok"));
+        risks().setRestriction(owner, operator, "CHALLENGE_REQUIRED", 3600L, "TEST");
+        var replaced = risks().challengeId(owner);
+        captcha.verify(ru.shturmanai.service.auth.CaptchaAction.RISK_CHECK, "risk-token2", "192.0.2.2");
+        risks().setRestriction(owner, operator, "BLOCKED", null, "TEST");
+        assertThrows(ru.shturmanai.exception.ConflictException.class,
+                () -> risks().clearAfterCaptcha(owner, replaced, "risk-token2"));
+        assertEquals("ACCOUNT_RESTRICTED", assertThrows(ru.shturmanai.exception.AccountAccessException.class,
+                () -> risks().requireEligible(owner)).getCode());
+        risks().setRestriction(owner, operator, "CLEAR", null, "TEST");
+        assertEquals(ru.shturmanai.service.auth.AccountRiskService.Category.NEW, risks().requireEligible(owner));
+    }
+
     private long user() {
         return jdbc.queryForObject("""
-                INSERT INTO users (email, password_hash, full_name, created_at, updated_at)
-                VALUES (?, 'hash', 'Test', NOW(), NOW()) RETURNING id
+                INSERT INTO users (email, password_hash, full_name, created_at, updated_at,email_verified_at)
+                VALUES (?, 'hash', 'Test', NOW(), NOW(), (clock_timestamp() AT TIME ZONE 'UTC')-interval '2 days') RETURNING id
                 """, Long.class, UUID.randomUUID() + "@test.example");
     }
 

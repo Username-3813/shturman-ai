@@ -9,6 +9,7 @@ import ru.shturmanai.exception.ConflictException;
 import ru.shturmanai.exception.UnauthorizedException;
 import ru.shturmanai.repository.UserRepository;
 import ru.shturmanai.security.JwtService;
+import ru.shturmanai.service.auth.AuthSecurityLock;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,14 +27,19 @@ public class AuthService {
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
 
+    private final AuthSecurityLock authLock;
+    private final RateLimitService rateLimits;
+
     public AuthService(UserRepository userRepository,
                        PasswordEncoder passwordEncoder,
                        JwtService jwtService,
-                       RefreshTokenService refreshTokenService) {
+                       RefreshTokenService refreshTokenService, AuthSecurityLock authLock, RateLimitService rateLimits) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.refreshTokenService = refreshTokenService;
+        this.authLock = authLock;
+        this.rateLimits = rateLimits;
     }
 
     @Transactional
@@ -42,6 +48,10 @@ public class AuthService {
             throw new BadRequestException("Пароль не должен быть длиннее 72 байт");
         }
 
+        String passwordHash = passwordEncoder.encode(request.password());
+        authLock.acquire();
+        rateLimits.requireRegistrationEnabled();
+        rateLimits.consumeCaptcha(request.captchaToken(), "REGISTER");
         String email = normalizeEmail(request.email());
         if (userRepository.existsByEmail(email)) {
             throw new ConflictException("Пользователь с таким email уже существует");
@@ -49,7 +59,7 @@ public class AuthService {
 
         User user = new User();
         user.setEmail(email);
-        user.setPasswordHash(passwordEncoder.encode(request.password()));
+        user.setPasswordHash(passwordHash);
         user.setFullName(request.fullName().trim());
         userRepository.save(user);
         return issueTokens(user);

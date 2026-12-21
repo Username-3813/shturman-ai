@@ -11,6 +11,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 
 import ru.shturmanai.repository.UserRepository;
 import ru.shturmanai.security.OpsAccessFilter;
+import ru.shturmanai.security.ClientIpResolver;
 import ru.shturmanai.security.TotpService;
 import ru.shturmanai.security.JwtAuthenticationFilter;
 import ru.shturmanai.security.JwtService;
@@ -28,11 +29,11 @@ public class SecurityConfig {
                                                JwtService jwtService,
                                                RestSecurityErrorHandler errorHandler,
                                                TotpService totpService,
-                                               UserRepository users,
+                                               UserRepository users, ClientIpResolver ipResolver,
                                                @Value("${app.ops.ip-allowlist:127.0.0.1/32}") String allowlist,
                                                @Value("${app.ops.totp-required:true}") boolean totpRequired) throws Exception {
     // Только внутри Spring Security, без второй регистрации в контейнере сервлетов.
-    var opsAccessFilter = new OpsAccessFilter(totpService, users, allowlist, totpRequired);
+    var opsAccessFilter = new OpsAccessFilter(totpService, users, allowlist, totpRequired, ipResolver);
     http
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session -> session
@@ -41,6 +42,7 @@ public class SecurityConfig {
                     .authenticationEntryPoint(errorHandler)
                     .accessDeniedHandler(errorHandler))
             .authorizeHttpRequests(auth -> auth
+                    .requestMatchers("/api/v1/auth/email/**", "/api/v1/auth/risk/**").authenticated()
                     .requestMatchers(
                         "/",
                         "/index.html",
@@ -66,6 +68,11 @@ public class SecurityConfig {
             .addFilterAfter(opsAccessFilter, UsernamePasswordAuthenticationFilter.class);
     return http.build();
 }
+
+    @Bean
+    public ClientIpResolver clientIpResolver(@Value("${app.auth.trusted-proxies:}") String trustedProxies) {
+        return new ClientIpResolver(trustedProxies);
+    }
 
     @Bean
     public PasswordEncoder passwordEncoder() {

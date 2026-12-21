@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import ru.shturmanai.exception.ProviderBudgetException;
+import ru.shturmanai.exception.AccountAccessException;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
@@ -38,7 +39,7 @@ public class ProviderCallGate {
         UUID id;
         try {
             id = budget.begin(operation, ProviderCallContext.capture(), inputBytes, outputTokens, model, endpoint);
-        } catch (ProviderBudgetException e) {
+        } catch (ProviderBudgetException | AccountAccessException e) {
             throw e;
         } catch (RuntimeException e) {
             log.error("Резервирование внешнего обращения недоступно: {}", e.getClass().getSimpleName());

@@ -11,6 +11,7 @@ public record LoginRequest(
         @Schema(description = "Email", example = "user@example.com")
         @NotBlank(message = "не должен быть пустым")
         @Email(message = "должен быть корректным адресом электронной почты")
+        @Size(max = 255)
         String email,
 
         @Schema(description = "Пароль", example = "Secret123!")

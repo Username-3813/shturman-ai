@@ -62,6 +62,11 @@ class ShturmanAiApplicationTests {
             assertThat(body.path("status").asText("")).isEqualTo("ok");
             assertThat(body.path("database").asText("")).isEqualTo("up");
             assertThat(get(client, base + "/api/v1/users/me").statusCode()).isEqualTo(401);
+            assertThat(get(client, base + "/api/v1/auth/risk/config").statusCode()).isEqualTo(401);
+            var config = get(client, base + "/api/v1/auth/registration-config");
+            assertThat(config.statusCode()).isEqualTo(200);
+            assertThat(context.getBean(JsonMapper.class).readTree(config.body())
+                    .path("registrationEnabled").asBoolean()).isFalse();
         }
     }
 

@@ -27,7 +27,8 @@ public class ServiceSwitch {
         GEOCODER("Геокодер 2ГИС"),
         WEATHER("Погода Open-Meteo"),
         GENERATION("Генерация маршрута"),
-        EXPORT_PDF("Экспорт PDF");
+        EXPORT_PDF("Экспорт PDF"),
+        REGISTRATION("Регистрация");
 
         private final String label;
 

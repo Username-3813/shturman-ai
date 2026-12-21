@@ -1,5 +1,6 @@
 server:
   port: ${PORT}
+  forward-headers-strategy: none
 
 spring:
   application:
@@ -56,6 +57,33 @@ app:
     search-radius-meters: 50000
     connect-timeout-seconds: 5
     read-timeout-seconds: 8
+
+  # Регистрация закрыта сервисным выключателем в БД до настройки внешних сервисов.
+  auth:
+    trusted-proxies: ${AUTH_TRUSTED_PROXIES:}
+    new-account-requests-before-check: 100
+    captcha:
+      enabled: ${SMARTCAPTCHA_ENABLED:false}
+      day-limit: ${SMARTCAPTCHA_DAY_LIMIT:0}
+      month-limit: ${SMARTCAPTCHA_MONTH_LIMIT:0}
+      registration:
+        site-key: ${SMARTCAPTCHA_REGISTER_SITE_KEY:}
+        secret: ${SMARTCAPTCHA_REGISTER_SERVER_KEY:}
+        host: ${SMARTCAPTCHA_REGISTER_HOST:}
+      risk:
+        site-key: ${SMARTCAPTCHA_RISK_SITE_KEY:}
+        secret: ${SMARTCAPTCHA_RISK_SERVER_KEY:}
+        host: ${SMARTCAPTCHA_RISK_HOST:}
+    mail:
+      enabled: ${VERIFICATION_MAIL_ENABLED:false}
+      host: ${VERIFICATION_MAIL_HOST:}
+      port: ${VERIFICATION_MAIL_PORT:587}
+      username: ${VERIFICATION_MAIL_USERNAME:}
+      password: ${VERIFICATION_MAIL_PASSWORD:}
+      from: ${VERIFICATION_MAIL_FROM:}
+      implicit-tls: ${VERIFICATION_MAIL_IMPLICIT_TLS:false}
+      day-limit: ${VERIFICATION_MAIL_DAY_LIMIT:0}
+      month-limit: ${VERIFICATION_MAIL_MONTH_LIMIT:0}
 
   # Предварительные месячные бюджеты в копейках. Без подтверждённых тарифов
   # и дневных/количественных лимитов отправка не разрешена.
@@ -144,4 +172,8 @@ app:
   rate-limit:
     login-per-minute: 5
     register-per-minute: 3
+    register-per-hour: 5
+    refresh-per-minute: 30
+    mail-per-address-hour: 3
+    mail-per-ip-hour: 10
     # Поиск мест: 10 за минуту на аккаунт (НФТ-046). Значение 30 заменено

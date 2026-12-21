@@ -10,6 +10,8 @@ import ru.shturmanai.exception.ConflictException;
 import ru.shturmanai.exception.NotFoundException;
 import ru.shturmanai.exception.ProviderBudgetException;
 import ru.shturmanai.service.AuditService;
+import ru.shturmanai.service.auth.AccountRiskService;
+import ru.shturmanai.exception.AccountAccessException;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -27,19 +29,21 @@ public class ProviderBudgetService {
     private final ProviderBudgetPolicy policy;
     private final ProviderBudgetLock lock;
     private final AuditService audit;
+    private final AccountRiskService risks;
 
-    public ProviderBudgetService(JdbcTemplate jdbc, ProviderBudgetPolicy policy, ProviderBudgetLock lock, AuditService audit) {
+    public ProviderBudgetService(JdbcTemplate jdbc, ProviderBudgetPolicy policy, ProviderBudgetLock lock, AuditService audit, AccountRiskService risks) {
         this.jdbc = jdbc;
         this.policy = policy;
         this.lock = lock;
         this.audit = audit;
+        this.risks = risks;
     }
 
     private record Usage(long money, long requests) {}
     private record Scope(String label, String key, String period, String periodKey, OffsetDateTime reset, Usage usage,
                          ProviderBudgetPolicy.Ceiling ceiling) {}
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional(propagation = Propagation.REQUIRES_NEW, noRollbackFor = AccountAccessException.class)
     public UUID begin(ProviderOperation operation, ProviderCallContext context,
                       int inputBytes, int outputTokens, String model, String endpoint) {
         lock.acquire();
@@ -48,13 +52,21 @@ public class ProviderBudgetService {
                 || !Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)", Boolean.class, context.userId()))) {
             throw ProviderBudgetException.disabled();
         }
+        var category = risks.requireEligible(context.userId());
+        if (category == AccountRiskService.Category.NEW) risks.checkNewRisk(context.userId());
         var tariff = policy.tariff(operation, inputBytes, outputTokens, model, endpoint);
         var now = now();
         var day = now.toLocalDate().atStartOfDay().atOffset(ZoneOffset.UTC);
         var month = day.withDayOfMonth(1);
         // Старые незавершённые резервы продолжают занимать каждый новый период до сверки.
         List<Scope> scopes = new ArrayList<>();
-        scopes.add(scope("PROJECT", "project", "DAY", day, usage(PERIOD, day)));
+        var projectDay = scope("PROJECT", "project", "DAY", day, usage(PERIOD, day));
+        scopes.add(projectDay);
+        if (category == AccountRiskService.Category.NEW) {
+            scopes.add(new Scope("NEW_ACCOUNTS", "project", "DAY", day.toLocalDate().toString(), day.plusDays(1),
+                    usage(PERIOD + " AND account_category='NEW'", day),
+                    new ProviderBudgetPolicy.Ceiling(projectDay.ceiling().money() * 20 / 100, projectDay.ceiling().requests())));
+        }
         scopes.add(scope("PROJECT", "project", "MONTH", month, usage(PERIOD, month)));
         scopes.add(scope("PROVIDER:" + operation.provider(), operation.provider(), "DAY", day,
                 usage(PERIOD + " AND provider=?", day, operation.provider())));
@@ -91,10 +103,10 @@ public class ProviderBudgetService {
         jdbc.update("""
                 INSERT INTO provider_usage
                 (id, provider, operation, user_id, job_id, status, bound_kopecks, accounted_kopecks,
-                 tariff_reference, created_at, updated_at)
-                VALUES (?,?,?,?,?,'SENT',?,?,?,?,?)
+                 tariff_reference, created_at, updated_at, account_category)
+                VALUES (?,?,?,?,?,'SENT',?,?,?,?,?,?)
                 """, id, operation.provider(), operation.name(), context.userId(), context.jobId(),
-                tariff.boundKopecks(), tariff.boundKopecks(), tariff.reference(), now, now);
+                tariff.boundKopecks(), tariff.boundKopecks(), tariff.reference(), now, now, category.name());
         for (Scope s : scopes) {
             thresholds(s, "MONEY", s.usage().money() + tariff.boundKopecks(), s.ceiling().money());
             thresholds(s, "REQUESTS", s.usage().requests() + 1, s.ceiling().requests());
@@ -177,8 +189,10 @@ public class ProviderBudgetService {
     public Map<String,Object> summary() {
         var day = now().toLocalDate().atStartOfDay().atOffset(ZoneOffset.UTC);
         var month = day.withDayOfMonth(1);
+        var newUsage = usage(PERIOD + " AND account_category='NEW'", day);
         return Map.of("currency", "RUB", "periodTimezone", "UTC", "enabled", policy.globallyEnabled(),
                 "day", summaryFor(day), "month", summaryFor(month),
+                "newAccountsDay", Map.of("accountedKopecks", newUsage.money(), "requests", newUsage.requests()), "newAccountsSharePercent", 20,
                 "thresholds", jdbc.queryForList("SELECT * FROM provider_budget_thresholds ORDER BY created_at DESC LIMIT 200"));
     }
 
