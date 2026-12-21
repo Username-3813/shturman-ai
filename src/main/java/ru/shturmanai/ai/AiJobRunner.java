@@ -1,6 +1,7 @@
 package ru.shturmanai.ai;
 
 import ru.shturmanai.entity.SelectionMode;
+import ru.shturmanai.service.provider.ProviderCallContext;
 import ru.shturmanai.exception.ExternalServiceException;
 import ru.shturmanai.integration.catalog.CatalogPlace;
 import ru.shturmanai.integration.catalog.DgisCatalogClient;
@@ -68,6 +69,10 @@ public class AiJobRunner {
         if (!switchService.isEnabled(ServiceSwitch.Service.GENERATION)) return;
         var claim = jobService.claimNext().orElse(null);
         if (claim == null) return;
+        new ProviderCallContext(claim.userId(), claim.id()).run(() -> processClaim(claim));
+    }
+
+    private void processClaim(AiJobService.ClaimedJob claim) {
         Long jobId = claim.id();
         String raw = null;
         try {

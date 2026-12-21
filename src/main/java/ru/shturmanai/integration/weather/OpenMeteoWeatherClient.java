@@ -4,7 +4,8 @@ import ru.shturmanai.exception.ExternalServiceException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import ru.shturmanai.service.provider.ProviderCallGate;
+import ru.shturmanai.service.provider.ProviderOperation;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -65,14 +66,14 @@ public class OpenMeteoWeatherClient implements WeatherClient {
     );
 
     private final RestClient restClient;
+    private final ProviderCallGate callGate;
     private final JsonMapper jsonMapper;
 
     public OpenMeteoWeatherClient(JsonMapper jsonMapper,
                                   @Value("${app.weather.connect-timeout-seconds:3}") int connectTimeout,
-                                  @Value("${app.weather.read-timeout-seconds:5}") int readTimeout) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(connectTimeout));
-        factory.setReadTimeout(Duration.ofSeconds(readTimeout));
+                                  @Value("${app.weather.read-timeout-seconds:5}") int readTimeout, ProviderCallGate callGate) {
+        var factory = ProviderCallGate.requestFactory(connectTimeout, readTimeout);
+        this.callGate = callGate;
         this.restClient = RestClient.builder().baseUrl(BASE_URL).requestFactory(factory).build();
         this.jsonMapper = jsonMapper;
         log.info("OpenMeteoWeatherClient инициализирован (без API-ключа)");
@@ -101,7 +102,7 @@ public class OpenMeteoWeatherClient implements WeatherClient {
     private String request(BigDecimal lat, BigDecimal lon, LocalDate start, LocalDate end) {
         log.info("Open-Meteo: lat={}, lon={}, {} .. {}", lat, lon, start, end);
         try {
-            return restClient.get()
+            return callGate.execute(ProviderOperation.WEATHER_FORECAST, () -> restClient.get()
                     .uri(uriBuilder -> uriBuilder
                             .path("/v1/forecast")
                             .queryParam("latitude", lat.setScale(4, RoundingMode.HALF_UP))
@@ -113,9 +114,9 @@ public class OpenMeteoWeatherClient implements WeatherClient {
                             .queryParam("end_date", end.toString())
                             .build())
                     .retrieve()
-                    .body(String.class);
+                    .body(String.class));
         } catch (RestClientResponseException e) {
-            log.error("Open-Meteo вернул HTTP {}: {}", e.getStatusCode().value(), e.getResponseBodyAsString());
+            log.error("Open-Meteo вернул HTTP {}", e.getStatusCode().value());
             throw new ExternalServiceException("Сервис погоды временно недоступен");
         } catch (RestClientException e) {
             log.error("Open-Meteo недоступен: {}", e.getClass().getSimpleName());

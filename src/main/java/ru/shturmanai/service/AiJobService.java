@@ -153,7 +153,7 @@ public class AiJobService {
         return jsonMapper.readValue(job.getWarnings(), new TypeReference<List<String>>() {});
     }
 
-    public record ClaimedJob(Long id, String payload) { }
+    public record ClaimedJob(Long id, String payload, Long userId) { }
 
     /** Атомарный захват старейшей зафиксированной задачи, общий лимит для всех worker. */
     @Transactional
@@ -178,7 +178,7 @@ public class AiJobService {
         // Резерв превращается в расход, повторный worker именно эту задачу не захватит.
         job.setReservedQuotaDay(null);
         job.setReservedQuotaUserId(null);
-        return Optional.of(new ClaimedJob(job.getId(), job.getRequestPayload()));
+        return Optional.of(new ClaimedJob(job.getId(), job.getRequestPayload(), trip.getOwnerId()));
     }
 
     @Transactional(readOnly = true)

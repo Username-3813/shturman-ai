@@ -57,6 +57,23 @@ app:
     connect-timeout-seconds: 5
     read-timeout-seconds: 8
 
+  # Предварительные месячные бюджеты в копейках. Без подтверждённых тарифов
+  # и дневных/количественных лимитов отправка не разрешена.
+  provider-budget:
+    enabled: ${PROVIDER_BUDGET_ENABLED:false}
+    project:
+      month:
+        money-kopecks: 700000
+    ai:
+      month:
+        money-kopecks: 300000
+    dgis:
+      month:
+        money-kopecks: 400000
+    weather:
+      month:
+        money-kopecks: 0
+
   # Раздельные квоты пользователей (ТЗ 5.0, раздел 0.9 и НФТ-046). Сутки UTC.
   # Значения можно переопределить в БД через OPS-панель (app_settings) без пересборки.
   quotas:
@@ -95,6 +112,7 @@ app:
   # Клиентский ключ карты MapGL для фронтенда (КА-041): ограничить доменом
   map:
     key: ${DGIS_MAP_API_KEY:}
+    provider-limit-confirmed: ${DGIS_MAP_LIMIT_CONFIRMED:false}
 
   jwt:
     secret: ${JWT_SECRET}
@@ -109,7 +127,6 @@ app:
     model: ${AI_MODEL}
     temperature: ${AI_TEMPERATURE}
     max-tokens: ${AI_MAX_TOKENS}
-    max-retries: ${AI_MAX_RETRIES}
     connect-timeout-seconds: ${AI_CONNECT_TIMEOUT_SECONDS}
     read-timeout-seconds: ${AI_READ_TIMEOUT_SECONDS}
 

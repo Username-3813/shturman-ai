@@ -56,7 +56,8 @@ services:
       AI_MODEL: local-disabled
       AI_TEMPERATURE: "0.2"
       AI_MAX_TOKENS: "2048"
-      AI_MAX_RETRIES: "0"
+      PROVIDER_BUDGET_ENABLED: "false"
+      DGIS_MAP_LIMIT_CONFIRMED: "false"
       AI_CONNECT_TIMEOUT_SECONDS: "3"
       AI_READ_TIMEOUT_SECONDS: "5"
       AI_JOB_TIMEOUT_SECONDS: "600"

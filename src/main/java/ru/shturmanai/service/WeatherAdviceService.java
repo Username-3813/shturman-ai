@@ -1,5 +1,7 @@
 package ru.shturmanai.service;
 
+import ru.shturmanai.service.provider.ProviderCallContext;
+
 import ru.shturmanai.ai.AiClient;
 import ru.shturmanai.ai.AiResponseException;
 import ru.shturmanai.ai.TransportMode;
@@ -234,8 +236,9 @@ public class WeatherAdviceService {
     }
 
     private WeatherAdviceResult callAi(WeatherAdviceRequest request) {
+        var providerContext = ProviderCallContext.capture();
         CompletableFuture<WeatherAdviceResult> future = CompletableFuture.supplyAsync(
-                () -> aiClient.generateWeatherAdvice(request), executor);
+                () -> providerContext.call(() -> aiClient.generateWeatherAdvice(request)), executor);
         try {
             WeatherAdviceResult result = future.get(timeoutSeconds, TimeUnit.SECONDS);
             if (result == null || result.days() == null || result.days().isEmpty()) {

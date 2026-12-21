@@ -1,5 +1,7 @@
 package ru.shturmanai.service;
 
+import ru.shturmanai.service.provider.ProviderCallContext;
+
 import ru.shturmanai.ai.AiClient;
 import ru.shturmanai.ai.ChatRequest;
 import ru.shturmanai.ai.ChatResponse;
@@ -148,8 +150,9 @@ public class ChatService {
     }
 
     private ChatResponse callAi(ChatRequest request) {
+        var providerContext = ProviderCallContext.capture();
         CompletableFuture<ChatResponse> future = CompletableFuture.supplyAsync(
-                () -> aiClient.chat(request), executor);
+                () -> providerContext.call(() -> aiClient.chat(request)), executor);
         try {
             ChatResponse response = future.get(timeoutSeconds, TimeUnit.SECONDS);
             if (response == null) {

@@ -25,8 +25,11 @@ public class ConfigController {
     private final String publicBaseUrl;
 
     public ConfigController(@Value("${app.map.key:}") String mapApiKey,
-                            @Value("${app.public-base-url:http://localhost:8080}") String publicBaseUrl) {
-        this.mapApiKey = mapApiKey == null ? "" : mapApiKey.trim();
+                            @Value("${app.public-base-url:http://localhost:8080}") String publicBaseUrl,
+                            @Value("${app.map.provider-limit-confirmed:false}") boolean limitConfirmed,
+                            @Value("${app.geocoder.dgis-api-key:}") String serverKey) {
+        String candidate = mapApiKey == null ? "" : mapApiKey.trim();
+        this.mapApiKey = limitConfirmed && !candidate.equals(serverKey.trim()) ? candidate : "";
         this.publicBaseUrl = publicBaseUrl;
     }
 

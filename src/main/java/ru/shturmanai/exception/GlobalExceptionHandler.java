@@ -104,6 +104,14 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.UNPROCESSABLE_CONTENT, ex.getMessage(), request, List.of());
     }
 
+    @ExceptionHandler(ProviderBudgetException.class)
+    public ResponseEntity<ErrorResponse> handleProviderBudget(ProviderBudgetException ex, HttpServletRequest request) {
+        HttpStatus status = ex.getRetryAfterSeconds() == null ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.TOO_MANY_REQUESTS;
+        var response = ResponseEntity.status(status);
+        if (ex.getRetryAfterSeconds() != null) response.header("Retry-After", ex.getRetryAfterSeconds().toString());
+        return response.body(codedError(status, ex.getCode(), ex.getMessage(), request));
+    }
+
     @ExceptionHandler(ExternalServiceException.class)
     public ResponseEntity<ErrorResponse> handleExternalService(ExternalServiceException ex,
                                                                HttpServletRequest request) {

@@ -1,5 +1,7 @@
 package ru.shturmanai.service;
 
+import ru.shturmanai.service.provider.ProviderCallContext;
+
 import ru.shturmanai.ai.AiClient;
 import ru.shturmanai.ai.AiResponseException;
 import ru.shturmanai.ai.PackingGenerationRequest;
@@ -185,8 +187,9 @@ public class PackingService {
     }
 
     private PackingListResult callAi(PackingGenerationRequest request) {
+        var providerContext = ProviderCallContext.capture();
         CompletableFuture<PackingListResult> future = CompletableFuture.supplyAsync(
-                () -> aiClient.generatePackingList(request), executor);
+                () -> providerContext.call(() -> aiClient.generatePackingList(request)), executor);
         try {
             PackingListResult result = future.get(timeoutSeconds, TimeUnit.SECONDS);
             if (result == null || result.items() == null || result.items().isEmpty()) {

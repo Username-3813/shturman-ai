@@ -19,7 +19,7 @@ class DgisCatalogClientTest {
 
     @BeforeEach
     void setUp() {
-        client = new DgisCatalogClient(JsonMapper.builder().build(), "test-key", 12, 6, 50000, 3, 5);
+        client = new DgisCatalogClient(JsonMapper.builder().build(), "test-key", 12, 6, 50000, 3, 5, org.mockito.Mockito.mock(ru.shturmanai.service.provider.ProviderCallGate.class));
     }
 
     @Test

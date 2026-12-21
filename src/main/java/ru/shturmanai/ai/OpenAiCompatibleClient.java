@@ -5,7 +5,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import ru.shturmanai.service.provider.ProviderCallGate;
+import ru.shturmanai.service.provider.ProviderOperation;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -14,7 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -40,7 +41,7 @@ public class OpenAiCompatibleClient implements AiClient {
     private final String model;
     private final double temperature;
     private final int maxTokens;
-    private final int maxRetries;
+    private final ProviderCallGate callGate;
 
     public OpenAiCompatibleClient(JsonMapper jsonMapper,
                                   RoutePromptBuilder routePromptBuilder,
@@ -53,9 +54,8 @@ public class OpenAiCompatibleClient implements AiClient {
                                   @Value("${app.ai.model}") String model,
                                   @Value("${app.ai.temperature:0.7}") double temperature,
                                   @Value("${app.ai.max-tokens:4000}") int maxTokens,
-                                  @Value("${app.ai.max-retries:2}") int maxRetries,
                                   @Value("${app.ai.connect-timeout-seconds:5}") int connectTimeout,
-                                  @Value("${app.ai.read-timeout-seconds:60}") int readTimeout) {
+                                  @Value("${app.ai.read-timeout-seconds:60}") int readTimeout, ProviderCallGate callGate) {
         if (baseUrl == null || baseUrl.isBlank())
             throw new IllegalStateException("Не задан AI_BASE_URL. Пример: https://api.deepseek.com/v1");
         if (apiKey == null || apiKey.isBlank())
@@ -73,13 +73,10 @@ public class OpenAiCompatibleClient implements AiClient {
         this.model = model.trim();
         this.temperature = temperature;
         this.maxTokens = maxTokens;
-        this.maxRetries = Math.max(0, maxRetries);
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(connectTimeout));
-        factory.setReadTimeout(Duration.ofSeconds(readTimeout));
+        this.callGate = callGate;
+        var factory = ProviderCallGate.requestFactory(connectTimeout, readTimeout);
         this.restClient = RestClient.builder().requestFactory(factory).build();
-        log.info("OpenAiCompatibleClient инициализирован: url={}, model={}, temperature={}, maxTokens={}, retries={}",
-                completionUrl, this.model, temperature, maxTokens, maxRetries);
+        log.info("OpenAiCompatibleClient инициализирован: model={}, maxTokens={}", this.model, maxTokens);
     }
 
     @Override
@@ -120,34 +117,27 @@ public class OpenAiCompatibleClient implements AiClient {
 
     private String callCompletion(String systemPrompt, String userPrompt, String logTag) {
         String requestBody = jsonMapper.writeValueAsString(buildRequestBody(systemPrompt, userPrompt));
-        for (int attempt = 0; attempt <= maxRetries; attempt++) {
-            try {
-                String raw = restClient.post()
-                        .uri(completionUrl)
-                        .header("Authorization", "Bearer " + apiKey)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .body(requestBody)
-                        .retrieve().body(String.class);
-                if (raw == null || raw.isBlank()) throw new ExternalServiceException(PROVIDER_LABEL + " вернула пустой ответ");
-                String text = responseParser.extractAssistantText(raw);
-                log.debug("{} {}: {} символов", PROVIDER_LABEL, logTag, text.length());
-                return text;
-            } catch (RestClientResponseException e) {
-                int status = e.getStatusCode().value();
-                if ((status == 429 || status >= 500) && attempt < maxRetries) {
-                    long backoff = (long) (500L * Math.pow(2, attempt));
-                    log.warn("{} {}: HTTP {}, повтор через {} мс", PROVIDER_LABEL, logTag, status, backoff);
-                    sleep(backoff); continue;
-                }
-                throw new ExternalServiceException(status == 429 || status >= 500
-                        ? PROVIDER_LABEL + " перегружена. Повтори позже"
-                        : PROVIDER_LABEL + " отклонила запрос (HTTP " + status + "). Проверь AI_API_KEY и AI_MODEL");
-            } catch (RestClientException e) {
-                if (attempt < maxRetries) { sleep((long) (500L * Math.pow(2, attempt))); continue; }
-                throw new ExternalServiceException(PROVIDER_LABEL + " недоступна. Проверь AI_BASE_URL и интернет, повтори позже");
-            }
+        try {
+            String raw = callGate.execute(ProviderOperation.AI_COMPLETION,
+                    requestBody.getBytes(StandardCharsets.UTF_8).length, maxTokens, model, completionUrl,
+                    () -> restClient.post()
+                            .uri(completionUrl)
+                            .header("Authorization", "Bearer " + apiKey)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(requestBody)
+                            .retrieve().body(String.class));
+            if (raw == null || raw.isBlank()) throw new ExternalServiceException(PROVIDER_LABEL + " вернула пустой ответ");
+            String text = responseParser.extractAssistantText(raw);
+            log.debug("{} {}: {} символов", PROVIDER_LABEL, logTag, text.length());
+            return text;
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            throw new ExternalServiceException(status == 429 || status >= 500
+                    ? PROVIDER_LABEL + " перегружена. Повтори позже"
+                    : PROVIDER_LABEL + " отклонила запрос (HTTP " + status + ")");
+        } catch (RestClientException e) {
+            throw new ExternalServiceException(PROVIDER_LABEL + " недоступна. Повтори позже");
         }
-        throw new ExternalServiceException(PROVIDER_LABEL + " не ответила за отведённое число попыток");
     }
 
     private ObjectNode buildRequestBody(String systemPrompt, String userPrompt) {
@@ -173,11 +163,5 @@ public class OpenAiCompatibleClient implements AiClient {
         return trimmed + "/chat/completions";
     }
 
-    private static void sleep(long ms) {
-        try { Thread.sleep(ms); } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new ExternalServiceException("Запрос к нейросети прерван");
-        }
-    }
     private static String trunc(String v, int max) { return v == null ? "" : (v.length() <= max ? v : v.substring(0, max)); }
 }

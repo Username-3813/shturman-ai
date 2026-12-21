@@ -48,7 +48,7 @@ class ShturmanAiApplicationTests {
                      "--app.ai.model=disabled",
                      "--app.ai.temperature=0.2",
                      "--app.ai.max-tokens=2048",
-                     "--app.ai.max-retries=0",
+                     "--app.provider-budget.enabled=false",
                      "--app.ai.connect-timeout-seconds=3",
                      "--app.ai.read-timeout-seconds=5",
                      "--app.ai.job-timeout-seconds=120",

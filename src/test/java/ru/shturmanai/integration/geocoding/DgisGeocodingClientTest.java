@@ -16,7 +16,7 @@ class DgisGeocodingClientTest {
 
     @BeforeEach
     void setUp() {
-        client = new DgisGeocodingClient(JsonMapper.builder().build(), "test-key", 3, 5);
+        client = new DgisGeocodingClient(JsonMapper.builder().build(), "test-key", 3, 5, org.mockito.Mockito.mock(ru.shturmanai.service.provider.ProviderCallGate.class));
     }
 
     @Test

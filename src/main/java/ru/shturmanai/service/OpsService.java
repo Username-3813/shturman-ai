@@ -1,6 +1,8 @@
 package ru.shturmanai.service;
 
 import org.springframework.stereotype.Service;
+import ru.shturmanai.service.provider.ProviderBudgetLock;
+import ru.shturmanai.service.provider.ProviderBudgetPolicy;
 import org.springframework.transaction.annotation.Transactional;
 import ru.shturmanai.entity.AppSetting;
 import ru.shturmanai.entity.AppSettingHistory;
@@ -28,15 +30,17 @@ public class OpsService {
     private final AppSettingRepository settingRepository;
     private final AppSettingHistoryRepository historyRepository;
     private final AuditService auditService;
+    private final ProviderBudgetLock budgetLock;
 
     public OpsService(ServiceSwitchRepository switchRepository,
                       AppSettingRepository settingRepository,
                       AppSettingHistoryRepository historyRepository,
-                      AuditService auditService) {
+                      AuditService auditService, ProviderBudgetLock budgetLock) {
         this.switchRepository = switchRepository;
         this.settingRepository = settingRepository;
         this.historyRepository = historyRepository;
         this.auditService = auditService;
+        this.budgetLock = budgetLock;
     }
 
     // ------------------------------------------------------------------
@@ -64,6 +68,7 @@ public class OpsService {
     @Transactional
     public ServiceSwitch setSwitch(Long operatorId, ServiceSwitch.Service service,
                                    boolean enabled, String reason) {
+        budgetLock.acquire();
         ServiceSwitch sw = switchRepository.findById(service).orElseGet(() -> {
             ServiceSwitch fresh = new ServiceSwitch();
             fresh.setService(service);
@@ -103,6 +108,10 @@ public class OpsService {
     /** Записывает настройку: версия +1, история сохраняется (12.13 Plan/PolicyVersion). */
     @Transactional
     public AppSetting setSetting(Long operatorId, String key, String value, String reason) {
+        if (key.startsWith(ProviderBudgetPolicy.PREFIX)) {
+            ProviderBudgetPolicy.validateSetting(key, value, reason);
+            budgetLock.acquire();
+        }
         AppSetting setting = settingRepository.findByKey(key).orElseGet(() -> {
             AppSetting fresh = new AppSetting();
             fresh.setKey(key);

@@ -7,7 +7,8 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import ru.shturmanai.service.provider.ProviderCallGate;
+import ru.shturmanai.service.provider.ProviderOperation;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -33,6 +34,7 @@ public class DgisGeocodingClient implements GeocodingClient {
     private static final String BASE_URL = "https://catalog.api.2gis.com";
 
     private final RestClient restClient;
+    private final ProviderCallGate callGate;
     private final JsonMapper jsonMapper;
     private final String apiKey;
     private final Cache<String, GeocodeResult> cityCache = Caffeine.newBuilder()
@@ -43,13 +45,12 @@ public class DgisGeocodingClient implements GeocodingClient {
     public DgisGeocodingClient(JsonMapper jsonMapper,
                                @Value("${app.geocoder.dgis-api-key:}") String apiKey,
                                @Value("${app.geocoder.connect-timeout-seconds:3}") int connectTimeout,
-                               @Value("${app.geocoder.read-timeout-seconds:5}") int readTimeout) {
+                               @Value("${app.geocoder.read-timeout-seconds:5}") int readTimeout, ProviderCallGate callGate) {
         if (apiKey == null || apiKey.isBlank()) {
             throw new IllegalStateException("Не задан DGIS_API_KEY. Получи ключ на dev.2gis.com (API 2ГИС).");
         }
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(connectTimeout));
-        factory.setReadTimeout(Duration.ofSeconds(readTimeout));
+        var factory = ProviderCallGate.requestFactory(connectTimeout, readTimeout);
+        this.callGate = callGate;
         this.restClient = RestClient.builder().baseUrl(BASE_URL).requestFactory(factory).build();
         this.jsonMapper = jsonMapper;
         this.apiKey = apiKey;
@@ -90,7 +91,7 @@ public class DgisGeocodingClient implements GeocodingClient {
     private String request(String query) {
         log.info("Запрос к геокодеру 2ГИС: {}", query);
         try {
-            return restClient.get()
+            return callGate.execute(ProviderOperation.DGIS_GEOCODER, () -> restClient.get()
                     .uri(uriBuilder -> uriBuilder
                             .path("/3.0/items/geocode")
                             .queryParam("q", query)
@@ -98,10 +99,10 @@ public class DgisGeocodingClient implements GeocodingClient {
                             .queryParam("lang", "ru")
                             .queryParam("key", apiKey)
                             .build())
-                    .retrieve().body(String.class);
+                    .retrieve().body(String.class));
         } catch (RestClientResponseException e) {
             int status = e.getStatusCode().value();
-            log.error("Геокодер 2ГИС вернул HTTP {}: {}", status, e.getResponseBodyAsString());
+            log.error("Геокодер 2ГИС вернул HTTP {}", status);
             if (status == 401 || status == 403) {
                 throw new ExternalServiceException("Геокодер 2ГИС отклонил ключ API");
             }

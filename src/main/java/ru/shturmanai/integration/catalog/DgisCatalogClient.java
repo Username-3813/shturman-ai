@@ -6,7 +6,8 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import ru.shturmanai.service.provider.ProviderCallGate;
+import ru.shturmanai.service.provider.ProviderOperation;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -44,6 +45,7 @@ public class DgisCatalogClient {
             + "items.reviews_count,items.rubrics,items.photos";
 
     private final RestClient restClient;
+    private final ProviderCallGate callGate;
     private final JsonMapper jsonMapper;
     private final String apiKey;
     private final int searchLimit;
@@ -58,13 +60,12 @@ public class DgisCatalogClient {
                              @Value("${app.places.photos-limit:6}") int photosLimit,
                              @Value("${app.places.search-radius-meters:50000}") int radiusMeters,
                              @Value("${app.places.connect-timeout-seconds:5}") int connectTimeout,
-                             @Value("${app.places.read-timeout-seconds:8}") int readTimeout) {
+                             @Value("${app.places.read-timeout-seconds:8}") int readTimeout, ProviderCallGate callGate) {
         if (apiKey == null || apiKey.isBlank()) {
             throw new IllegalStateException("Не задан DGIS_API_KEY. Получи ключ на dev.2gis.com (Places API 2ГИС).");
         }
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(connectTimeout));
-        factory.setReadTimeout(Duration.ofSeconds(readTimeout));
+        var factory = ProviderCallGate.requestFactory(connectTimeout, readTimeout);
+        this.callGate = callGate;
         this.restClient = RestClient.builder().baseUrl(BASE_URL).requestFactory(factory).build();
         this.jsonMapper = jsonMapper;
         this.apiKey = apiKey;
@@ -108,7 +109,7 @@ public class DgisCatalogClient {
     private String request(String query, BigDecimal lat, BigDecimal lon) {
         log.info("Поиск мест 2ГИС: «{}» вокруг {},{}", query, lat.toPlainString(), lon.toPlainString());
         try {
-            return restClient.get()
+            return callGate.execute(ProviderOperation.DGIS_PLACES, () -> restClient.get()
                     .uri(uriBuilder -> uriBuilder
                             .path("/3.0/items")
                             .queryParam("q", query)
@@ -120,10 +121,10 @@ public class DgisCatalogClient {
                             .queryParam("lang", "ru")
                             .queryParam("key", apiKey)
                             .build())
-                    .retrieve().body(String.class);
+                    .retrieve().body(String.class));
         } catch (RestClientResponseException e) {
             int status = e.getStatusCode().value();
-            log.error("Places API 2ГИС вернул HTTP {}: {}", status, e.getResponseBodyAsString());
+            log.error("Places API 2ГИС вернул HTTP {}", status);
             if (status == 401 || status == 403) {
                 throw new ExternalServiceException("Поиск мест 2ГИС отклонил ключ API");
             }

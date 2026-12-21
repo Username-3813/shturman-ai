@@ -19,7 +19,7 @@ class OpenMeteoWeatherClientTest {
 
     @BeforeEach
     void setUp() {
-        client = new OpenMeteoWeatherClient(JsonMapper.builder().build(), 3, 5);
+        client = new OpenMeteoWeatherClient(JsonMapper.builder().build(), 3, 5, org.mockito.Mockito.mock(ru.shturmanai.service.provider.ProviderCallGate.class));
     }
 
     @Test
