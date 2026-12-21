@@ -134,13 +134,19 @@ public class TripService {
             throw new BadRequestException("Размер страницы должен быть от 1 до " + MAX_PAGE_SIZE);
         }
         Sort order = parseSort(sort).and(Sort.by("id"));
-        return tripRepository.findByOwnerId(userId, PageRequest.of(page, size, order));
+        return tripRepository.findVisibleByUserId(userId, PageRequest.of(page, size, order));
     }
 
     /** Просмотр: владелец или участник (0.7); посторонний получает 404 (НФТ-027). */
     @Transactional(readOnly = true)
     public Trip getOwned(Long userId, Long tripId) {
         return accessService.readable(userId, tripId);
+    }
+
+    /** Owner only, including archived trips for delete, share revocation and exports. */
+    @Transactional(readOnly = true)
+    public Trip requireOwner(Long userId, Long tripId) {
+        return accessService.editable(userId, tripId);
     }
 
     /** Изменение маршрута: только владелец в редактируемом статусе (0.7, НФТ-001). */
@@ -156,7 +162,7 @@ public class TripService {
 
     @Transactional
 public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
-    Trip trip = getOwned(userId, tripId);
+    Trip trip = requireOwner(userId, tripId);
 
     boolean hasChanges = request.title() != null || request.city() != null
             || request.startDate() != null || request.endDate() != null
@@ -247,14 +253,14 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
 
     @Transactional
     public Trip archive(Long userId, Long tripId) {
-        Trip trip = getOwned(userId, tripId);
+        Trip trip = requireOwner(userId, tripId);
         changeStatus(trip, ARCHIVED);
         return tripRepository.saveAndFlush(trip);
     }
 
     @Transactional
     public void delete(Long userId, Long tripId) {
-        Trip trip = getOwned(userId, tripId);
+        Trip trip = requireOwner(userId, tripId);
         tripRepository.delete(trip);
     }
 

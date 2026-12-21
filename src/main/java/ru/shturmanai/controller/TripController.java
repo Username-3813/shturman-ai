@@ -79,7 +79,9 @@ public class TripController {
                     example = "createdAt,desc")
             @RequestParam(defaultValue = "createdAt,desc") String sort) {
         return ResponseEntity.ok(PageResponse.from(
-                tripService.list(authUser.id(), page, size, sort), TripResponse::from));
+                tripService.list(authUser.id(), page, size, sort),
+                t -> TripResponse.from(t, t.getOwnerId().equals(authUser.id())
+                        ? ru.shturmanai.entity.TripMemberRole.OWNER : ru.shturmanai.entity.TripMemberRole.PARTICIPANT)));
     }
 
     @GetMapping("/{tripId}")

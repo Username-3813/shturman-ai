@@ -17,12 +17,11 @@ import java.time.ZoneOffset;
 /**
  * Участник совместной поездки (ТЗ 5.0, раздел 0.7, 12.13).
  * Уникальна пара поездки и пользователя; владелец у поездки один
- * (уникальность (trip_id, role) в БД).
+ * (частичный уникальный индекс для роли OWNER).
  */
 @Entity
 @Table(name = "trip_members", uniqueConstraints = {
-        @UniqueConstraint(name = "uk_trip_members", columnNames = {"trip_id", "user_id"}),
-        @UniqueConstraint(name = "uk_trip_members_owner", columnNames = {"trip_id", "role"})
+        @UniqueConstraint(name = "uk_trip_members", columnNames = {"trip_id", "user_id"})
 })
 public class TripMember {
 
@@ -49,6 +48,17 @@ public class TripMember {
     @PrePersist
     void onCreate() {
         this.createdAt = LocalDateTime.now(ZoneOffset.UTC);
+    }
+
+    /** Owner is represented by trips.owner_id, not a mandatory trip_members row. */
+    public static TripMember ownerView(Trip trip) {
+        TripMember owner = new TripMember();
+        owner.tripId = trip.getId();
+        owner.userId = trip.getOwnerId();
+        owner.role = TripMemberRole.OWNER;
+        owner.createdAt = trip.getCreatedAt();
+        owner.createdBy = trip.getOwnerId();
+        return owner;
     }
 
     public Long getId() { return id; }

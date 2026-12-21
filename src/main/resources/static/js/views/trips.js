@@ -132,12 +132,12 @@ export async function render(container, params) {
                 <p>Маршрут, генерация, бюджет и чат появятся на этом экране в следующей части.</p>
             </div>
             <div class="mt-6 flex justify-end">
-                <button id="delete-trip" class="${CLS.btn} ${CLS.ghost} text-rose-600"><i class="fa-regular fa-trash-can"></i> Удалить поездку</button>
+                ${trip.myRole === 'OWNER' ? `<button id="delete-trip" class="${CLS.btn} ${CLS.ghost} text-rose-600"><i class="fa-regular fa-trash-can"></i> Удалить поездку</button>` : ''}
             </div>
         </div>
     </section>`;
 
-    container.querySelector('#delete-trip').addEventListener('click', async () => {
+    container.querySelector('#delete-trip')?.addEventListener('click', async () => {
         if (!window.confirm('Удалить поездку вместе со всеми данными? Это действие нельзя отменить.')) {
             return;
         }

@@ -1,4 +1,4 @@
-import {ApiError, get, patch} from '../api.js';
+import {clearTokens, ApiError, get, patch} from '../api.js';
 import {CLS, clearFieldErrors, esc, setBusy, showFieldErrors, spinner, toast} from '../ui.js';
 import {logout} from './auth.js';
 
@@ -110,15 +110,19 @@ export async function render(container) {
         }
         save(passwordForm, {currentPassword, newPassword}, async () => {
             toast('Пароль изменен. Войди заново', 'success');
-            await logout();
+            try { await logout(); } catch (_) { clearTokens(true); /* password change already revoked sessions server-side */ }
             location.hash = '#/login';
         });
     });
 
     container.querySelector('#logout').addEventListener('click', async () => {
-        await logout();
-        toast('Ты вышел из аккаунта', 'info');
-        location.hash = '#/login';
+        try {
+            await logout();
+            toast('Ты вышел из аккаунта', 'info');
+            location.hash = '#/login';
+        } catch (err) {
+            toast(err.message || 'Не удалось завершить сессию. Повтори выход', 'error');
+        }
     });
 }
 

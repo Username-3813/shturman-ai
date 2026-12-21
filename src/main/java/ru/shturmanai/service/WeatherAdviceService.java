@@ -113,10 +113,10 @@ public class WeatherAdviceService {
      */
     @Transactional
     public WeatherAdviceResponse generate(Long userId, Long tripId) {
+        Trip trip = tripService.requireOwner(userId, tripId);
         // Квота погодных советов: 3 за сутки (НФТ-046); ИИ должен быть включён
         quotaService.consume(userId, ru.shturmanai.service.quota.QuotaType.WEATHER_ADVICE);
         switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.AI);
-        Trip trip = tripService.getOwned(userId, tripId);
         WeatherForecast forecast = fetchWeather(trip);
         if (forecast == null) {
             throw new BusinessRuleException("Прогноз погоды недоступен, совет составить нельзя. Попробуй позже");

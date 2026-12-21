@@ -34,6 +34,10 @@ public class RestSecurityErrorHandler implements AuthenticationEntryPoint, Acces
     @Override
     public void handle(HttpServletRequest request, HttpServletResponse response,
                        AccessDeniedException ex) throws IOException {
+        if (ex instanceof org.springframework.security.web.csrf.CsrfException) {
+            write(request, response, HttpStatus.FORBIDDEN, "Проверка CSRF не пройдена. Обнови страницу и повтори вход");
+            return;
+        }
         write(request, response, HttpStatus.FORBIDDEN, "Недостаточно прав для выполнения действия");
     }
 

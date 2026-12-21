@@ -1,4 +1,4 @@
-import {isLoggedIn} from './api.js';
+import {isLoggedIn, restoreSession} from './api.js';
 import {CLS, esc, toast} from './ui.js';
 import * as authViews from './views/auth.js';
 import * as home from './views/home.js';
@@ -131,13 +131,21 @@ if (guestMatch) {
         app.innerHTML = '<section class="mx-auto max-w-md px-4 py-24 text-center text-slate-600">Не удалось открыть маршрут. Обнови страницу.</section>';
     });
 } else {
-    window.addEventListener('hashchange', navigate);
+    const initialization = restoreSession();
+    window.addEventListener('hashchange', () => initialization.then(navigate));
     window.addEventListener('session-expired', () => {
         sessionStorage.setItem('tp.next', location.hash || '#/');
         toast('Сессия истекла. Войди снова', 'error');
         location.hash = '#/login';
     });
-    navigate();
+    window.addEventListener('session-changed', () => {
+        // Other tab logged in/out. Clear the previous account's visible data immediately.
+        app.replaceChildren();
+        renderHeader();
+        location.hash = '#/login';
+        location.reload();
+    });
+    initialization.then(navigate);
 }
 
 if ('serviceWorker' in navigator) {

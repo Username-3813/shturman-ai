@@ -60,6 +60,7 @@ class TripAccessServiceTest {
         trip.setId(42L);
         trip.setOwnerId(1L);
         lenient().when(tripRepository.findById(42L)).thenReturn(Optional.of(trip));
+        lenient().when(tripRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(trip));
         lenient().when(settingsService.getInt(anyString(), anyInt())).thenAnswer(inv -> inv.getArgument(1));
     }
 
@@ -97,7 +98,7 @@ class TripAccessServiceTest {
         assertThat(created.token()).isNotBlank();
         assertThat(created.token()).doesNotContain(" ");
         // Токен не хранится открытым текстом: проверяем форму SHA-256 hex (64 символа)
-        lenient().when(memberRepository.countByTripId(42L)).thenReturn(1L);
+        lenient().when(memberRepository.countByTripIdAndRole(42L, TripMemberRole.PARTICIPANT)).thenReturn(1L);
         var saved = service.createInvitation(1L, 42L);
         assertThat(saved.token().length()).isEqualTo(32);
     }
@@ -105,7 +106,7 @@ class TripAccessServiceTest {
     @Test
     @DisplayName("приглашение расходуется атомарно и однократно (V5-07)")
     void invitationSingleUse() {
-        when(memberRepository.countByTripId(42L)).thenReturn(2L);
+        when(memberRepository.countByTripIdAndRole(42L, TripMemberRole.PARTICIPANT)).thenReturn(2L);
         String token = service.createInvitation(1L, 42L).token();
         Invitation invitation = new Invitation();
         invitation.setTripId(42L);
@@ -150,7 +151,7 @@ class TripAccessServiceTest {
     @Test
     @DisplayName("заполненная группа не принимает приглашения (до 6 участников вместе с владельцем)")
     void groupLimit() {
-        when(memberRepository.countByTripId(42L)).thenReturn(6L);
+        when(memberRepository.countByTripIdAndRole(42L, TripMemberRole.PARTICIPANT)).thenReturn(5L);
         assertThatThrownBy(() -> service.createInvitation(1L, 42L))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("предел");

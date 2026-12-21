@@ -39,7 +39,7 @@ export function initPacking(container, ctx) {
         return `
         <li class="flex items-start gap-3 py-2" data-item="${item.id}">
             <label class="mt-0.5 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center">
-                <input type="checkbox" data-act="toggle" data-id="${item.id}" ${item.packed ? 'checked' : ''}
+                <input type="checkbox" data-act="toggle" data-id="${item.id}" ${item.packed ? 'checked' : ''} ${ctx.editable ? '' : 'disabled'}
                     class="h-5 w-5 rounded border-slate-300 text-brand-600 focus:ring-brand-500">
             </label>
             <div class="min-w-0 flex-1">
@@ -52,8 +52,8 @@ export function initPacking(container, ctx) {
             </div>
             <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${cat.cls}">
                 <i class="fa-solid ${cat.icon}"></i>${esc(cat.label)}</span>
-            <button data-act="remove" data-id="${item.id}" class="text-slate-300 transition hover:text-rose-600" aria-label="Удалить">
-                <i class="fa-regular fa-trash-can"></i></button>
+            ${ctx.editable ? `<button data-act="remove" data-id="${item.id}" class="text-slate-300 transition hover:text-rose-600" aria-label="Удалить">
+                <i class="fa-regular fa-trash-can"></i></button>` : ''}
         </li>`;
     }
 
@@ -86,7 +86,7 @@ export function initPacking(container, ctx) {
         <div class="${CLS.card} p-5">
             <div class="flex items-center justify-between">
                 <h2 class="text-lg font-bold"><i class="fa-solid fa-suitcase-rolling text-brand-600"></i> Сборы</h2>
-                ${items.length ? `<button data-act="ai" class="text-sm font-medium text-brand-600 hover:text-brand-700" ${busy ? 'disabled' : ''}>
+                ${ctx.editable ? `<button data-act="ai" class="text-sm font-medium text-brand-600 hover:text-brand-700" ${busy || !ctx.editable ? 'disabled' : ''}>
                     <i class="fa-solid fa-wand-magic-sparkles"></i> Сформировать с AI</button>` : ''}
             </div>
             ${items.length ? `
@@ -100,11 +100,11 @@ export function initPacking(container, ctx) {
                 </div>
             </div>` : ''}
             <div class="mt-1">${listHtml}</div>
-            <form data-act="add-form" class="mt-4 flex items-center gap-2">
+            ${ctx.editable ? `<form data-act="add-form" class="mt-4 flex items-center gap-2">
                 <input name="name" maxlength="255" placeholder="Добавить вещь..." class="${CLS.input} py-2 text-sm">
                 <input type="hidden" name="category" value="OTHER">
                 <button type="submit" class="${CLS.btn} ${CLS.primary} shrink-0 px-3 py-2" aria-label="Добавить"><i class="fa-solid fa-plus"></i></button>
-            </form>
+            </form>` : ''}
         </div>`;
     }
 
@@ -135,7 +135,7 @@ export function initPacking(container, ctx) {
 
     root.addEventListener('click', async (event) => {
         const button = event.target.closest('[data-act="remove"], [data-act="ai"]');
-        if (!button) return;
+        if (!button || !ctx.editable) return;
         if (button.dataset.act === 'ai') {
             await generate();
             return;
@@ -151,7 +151,7 @@ export function initPacking(container, ctx) {
 
     root.addEventListener('change', async (event) => {
         const checkbox = event.target.closest('[data-act="toggle"]');
-        if (!checkbox) return;
+        if (!checkbox || !ctx.editable) return;
         try {
             await patch(`/api/v1/trips/${ctx.id}/packing/${checkbox.dataset.id}`, {packed: checkbox.checked});
             await load();
@@ -163,7 +163,7 @@ export function initPacking(container, ctx) {
 
     root.addEventListener('submit', async (event) => {
         const form = event.target.closest('[data-act="add-form"]');
-        if (!form) return;
+        if (!form || !ctx.editable) return;
         event.preventDefault();
         const name = form.name.value.trim();
         if (!name) return;

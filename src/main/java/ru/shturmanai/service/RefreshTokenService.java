@@ -41,7 +41,9 @@ public class RefreshTokenService {
         this.absoluteDays = absoluteDays;
     }
 
-    public record IssuedSession(String rawToken, UUID familyId) {}
+    public record IssuedSession(String rawToken, UUID familyId, LocalDateTime expiresAt) {
+        @Override public String toString() { return "IssuedSession[credentials=redacted]"; }
+    }
     public record Rotation(User user, IssuedSession issued) {}
 
     /** Новый вход/регистрация: новое независимое семейство. */
@@ -63,7 +65,7 @@ public class RefreshTokenService {
         token.setExpiresAt(sliding.isBefore(absoluteExpiry) ? sliding : absoluteExpiry);
         token.setRevoked(false);
         repository.save(token);
-        return new IssuedSession(rawToken, family);
+        return new IssuedSession(rawToken, family, token.getExpiresAt());
     }
 
     /** Возвращает empty, чтобы изменения после обнаружения reuse были зафиксированы до HTTP 401. */
@@ -86,6 +88,7 @@ public class RefreshTokenService {
         if (!token.getExpiresAt().isAfter(now) || !token.getFamilyExpiresAt().isAfter(now)) return Optional.empty();
         token.setRevoked(true);
         token.setRotatedAt(now);
+        repository.flush(); // unique active token per family: persist revocation before INSERT
         // Новый токен выдаётся строго в том же семействе с прежним абсолютным сроком.
         return Optional.of(new Rotation(user.get(), issue(user.get(), token.getFamilyId(), token.getFamilyExpiresAt(), now)));
     }

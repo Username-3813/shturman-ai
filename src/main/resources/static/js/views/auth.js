@@ -1,4 +1,4 @@
-import {ApiError, clearTokens, getTokens, post, setTokens} from '../api.js';
+import {ApiError, post} from '../api.js';
 import {CLS, clearFieldErrors, esc, setBusy, showFieldErrors, showFormError, toast} from '../ui.js';
 
 function shell(title, subtitle, body, footer) {
@@ -39,8 +39,7 @@ async function submit(form, button, busyText, request) {
     clearFieldErrors(form);
     setBusy(button, true, busyText);
     try {
-        const tokens = await request();
-        setTokens(tokens);
+        await request();
         toast('Добро пожаловать!', 'success');
         goNext();
     } catch (err) {
@@ -121,13 +120,6 @@ export async function renderRegister(container) {
 }
 
 export async function logout() {
-    const tokens = getTokens();
-    if (tokens && tokens.refreshToken) {
-        try {
-            await post('/api/v1/auth/logout', {refreshToken: tokens.refreshToken}, {auth: false});
-        } catch (e) {
-            // выход на сервере не удался, локальные токены все равно удаляем
-        }
-    }
-    clearTokens();
+    // Successful response clears the HttpOnly cookie. Do not claim logout on a network failure.
+    await post('/api/v1/auth/logout', undefined, {auth: false});
 }

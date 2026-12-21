@@ -1,4 +1,9 @@
-const TOKEN_KEY = 'tp.tokens';
+// Access tokens exist only in this tab's memory. Refresh is an HttpOnly cookie.
+try { localStorage.removeItem('tp.tokens'); } catch (_) { /* storage may be disabled */ }
+let access = null;
+let refreshPromise = null;
+let localAuthTail = Promise.resolve();
+const authChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('shturman-auth') : null;
 
 export class ApiError extends Error {
     constructor(status, body) {
@@ -9,60 +14,98 @@ export class ApiError extends Error {
     }
 }
 
-export function getTokens() {
-    try {
-        return JSON.parse(localStorage.getItem(TOKEN_KEY)) || null;
-    } catch (e) {
-        return null;
-    }
-}
+function announceAuthChange() { authChannel?.postMessage('changed'); }
+if (authChannel) authChannel.onmessage = () => {
+    access = null;
+    // Do not automatically replay another account's stale page or mutation.
+    window.dispatchEvent(new Event('session-changed'));
+};
 
-export function setTokens(tokens) {
-    localStorage.setItem(TOKEN_KEY, JSON.stringify({
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken
-    }));
+export function getTokens() { return access ? {accessToken: access} : null; }
+export function clearTokens(notify = false) {
+    access = null;
+    if (notify) announceAuthChange();
 }
-
-export function clearTokens() {
-    localStorage.removeItem(TOKEN_KEY);
-}
-
-export function isLoggedIn() {
-    return getTokens() !== null;
-}
+export function isLoggedIn() { return access !== null; }
 
 async function safeJson(response) {
-    try {
-        return await response.json();
-    } catch (e) {
-        return null;
-    }
+    try { return await response.json(); } catch (_) { return null; }
 }
 
-let refreshPromise = null;
+function networkError() {
+    return new ApiError(0, {message: 'Нет связи с сервером. Проверь подключение к интернету'});
+}
 
-function refreshTokens() {
-    const tokens = getTokens();
-    if (!tokens || !tokens.refreshToken) {
-        return Promise.reject(new ApiError(401, {message: 'Требуется вход'}));
+async function request(path, init) {
+    try { return await fetch(path, {...init, credentials: 'same-origin', cache: 'no-store'}); }
+    catch (_) { throw networkError(); }
+}
+
+// Web Locks coordinates tabs on the same origin. Fallback serializes within this tab.
+function withAuthLock(action) {
+    if (navigator.locks && typeof navigator.locks.request === 'function') {
+        return navigator.locks.request('shturman-auth-mutation', action);
     }
-    if (!refreshPromise) {
-        refreshPromise = fetch('/api/v1/auth/refresh', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({refreshToken: tokens.refreshToken})
-        }).then(async (response) => {
-            if (!response.ok) {
-                clearTokens();
-                throw new ApiError(response.status, await safeJson(response));
-            }
-            setTokens(await response.json());
-        }).finally(() => {
-            refreshPromise = null;
-        });
-    }
+    const result = localAuthTail.then(action, action);
+    localAuthTail = result.catch(() => {});
+    return result;
+}
+
+async function csrfHeader() {
+    const response = await request('/api/v1/auth/csrf', {method: 'GET'});
+    const data = await safeJson(response);
+    if (!response.ok) throw new ApiError(response.status, data);
+    if (!data || data.headerName !== 'X-CSRF-TOKEN' || !data.token)
+        throw new ApiError(503, {message: 'Не удалось получить защиту авторизации'});
+    return {'X-CSRF-TOKEN': data.token};
+}
+
+function sessionId(token) {
+    try {
+        const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        return JSON.parse(atob(payload.padEnd(Math.ceil(payload.length / 4) * 4, '='))).sid;
+    } catch (_) { return null; }
+}
+
+function setAccess(body) {
+    if (!body || typeof body.accessToken !== 'string' || !sessionId(body.accessToken))
+        throw new ApiError(503, {message: 'Некорректный ответ авторизации'});
+    access = body.accessToken;
+}
+
+function refreshTokens(expectedAccess) {
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = withAuthLock(async () => {
+        if (expectedAccess && !access) throw new ApiError(401, {message: 'Сессия изменена'});
+        if (expectedAccess && access !== expectedAccess) {
+            if (sessionId(access) !== sessionId(expectedAccess))
+                throw new ApiError(401, {message: 'Аккаунт изменился'});
+            return;
+        }
+        // Never repeat automatically after a timeout: the old cookie could already have been rotated.
+        const response = await request('/api/v1/auth/refresh', {method: 'POST', headers: await csrfHeader()});
+        const data = await safeJson(response);
+        if (!response.ok) {
+            if (response.status === 401) clearTokens();
+            throw new ApiError(response.status, data);
+        }
+        if (expectedAccess && sessionId(data?.accessToken || '') !== sessionId(expectedAccess)) {
+            clearTokens();
+            throw new ApiError(401, {message: 'Аккаунт изменился. Открой приложение заново'});
+        }
+        setAccess(data);
+    }).finally(() => { refreshPromise = null; });
     return refreshPromise;
+}
+
+export async function restoreSession() {
+    if (isLoggedIn()) return true;
+    try {
+        await refreshTokens(null);
+        return isLoggedIn();
+    } catch (_) {
+        return false;
+    }
 }
 
 function sessionExpired() {
@@ -72,31 +115,37 @@ function sessionExpired() {
 
 export async function api(method, path, body, options = {}) {
     const auth = options.auth !== false;
-    const canRetry = options.retry !== false;
-
-    const headers = {...(options.headers || {})};
-    if (body !== undefined) {
-        headers['Content-Type'] = 'application/json';
-    }
-    const tokens = getTokens();
-    if (auth && tokens) {
-        headers['Authorization'] = 'Bearer ' + tokens.accessToken;
-    }
-
-    let response;
-    try {
-        response = await fetch(path, {
-            method,
-            headers,
-            body: body !== undefined ? JSON.stringify(body) : undefined
+    const authMutation = path.startsWith('/api/v1/auth/') && !['GET', 'HEAD', 'OPTIONS'].includes(method);
+    const canRetry = options.retry !== false && !authMutation;
+    const sentAccess = auth ? access : null;
+    const send = async () => {
+        const headers = {...(options.headers || {})};
+        if (body !== undefined) headers['Content-Type'] = 'application/json';
+        if (authMutation) Object.assign(headers, await csrfHeader());
+        if (authMutation && sentAccess && (!access || sessionId(access) !== sessionId(sentAccess)))
+            throw new ApiError(401, {message: 'Сессия изменилась'});
+        if (auth && access) headers['Authorization'] = 'Bearer ' + access;
+        const response = await request(path, {
+            method, headers, body: body !== undefined ? JSON.stringify(body) : undefined
         });
-    } catch (e) {
-        throw new ApiError(0, {message: 'Нет связи с сервером. Проверь подключение к интернету'});
-    }
+        if (authMutation && response.ok) {
+            if (path === '/api/v1/auth/login' || path === '/api/v1/auth/register') {
+                const result = await safeJson(response.clone());
+                setAccess(result);
+                announceAuthChange();
+            } else if (path === '/api/v1/auth/logout' || path === '/api/v1/auth/logout-all') {
+                clearTokens(true);
+            }
+        }
+        return response;
+    };
+    const response = authMutation ? await withAuthLock(send) : await send();
 
-    if (response.status === 401 && auth && canRetry && tokens) {
+    if (response.status === 401 && auth && canRetry && sentAccess) {
         try {
-            await refreshTokens();
+            await refreshTokens(sentAccess);
+            if (!access || sessionId(access) !== sessionId(sentAccess))
+                throw new ApiError(401, {message: 'Аккаунт изменился'});
         } catch (e) {
             sessionExpired();
             throw e;
@@ -104,29 +153,21 @@ export async function api(method, path, body, options = {}) {
         return api(method, path, body, {...options, retry: false});
     }
 
-    if (response.status === 204) {
-        return null;
-    }
+    if (response.status === 204) return null;
     if (options.blob && response.ok) {
         const disposition = response.headers.get('Content-Disposition') || '';
         let fileName = 'export.pdf';
-        // 1) RFC 5987: filename*=UTF-8''... (кириллические имена, например календарь)
-        const utf8 = /filename\*=(?:UTF-8|utf-8)''([^;]+)/.exec(disposition);
-        // 2) обычный filename="..." (ASCII, например PDF)
+        const utf8 = /filename\*=UTF-8''([^;]+)/.exec(disposition);
         const plain = /filename="?([^";]+)"?/.exec(disposition);
-        if (utf8) {
-            try { fileName = decodeURIComponent(utf8[1].trim()); } catch (e) { /* ниже возьмём plain */ }
-        }
+        if (utf8) { try { fileName = decodeURIComponent(utf8[1].trim()); } catch (_) {} }
         if (!utf8 || fileName === 'export.pdf') {
             if (plain && plain[1]) fileName = plain[1];
         }
         return {blob: await response.blob(), fileName};
     }
-        const data = await safeJson(response);
+    const data = await safeJson(response);
     if (!response.ok) {
-        if (response.status === 401 && auth) {
-            sessionExpired();
-        }
+        if (response.status === 401 && auth) sessionExpired();
         throw new ApiError(response.status, data);
     }
     return data;

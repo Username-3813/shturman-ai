@@ -128,11 +128,13 @@ public class ChatService {
 
     /** Применяет предложение ИИ (0.6, КА-033) — только владелец. */
     public Map<String, Object> applyProposal(Long userId, Long tripId, Long messageId, Long expectedVersion) {
+        accessService.editable(userId, tripId);
         return chatStore.applyProposal(userId, tripId, messageId, expectedVersion);
     }
 
     /** Отклоняет предложение ИИ (0.6) — только владелец. */
     public void rejectProposal(Long userId, Long tripId, Long messageId) {
+        accessService.editable(userId, tripId);
         chatStore.rejectProposal(userId, tripId, messageId);
     }
 

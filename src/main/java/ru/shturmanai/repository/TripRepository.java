@@ -18,6 +18,12 @@ public interface TripRepository extends JpaRepository<Trip, Long> {
     long countByOwnerIdAndStatusIn(Long ownerId, java.util.Set<ru.shturmanai.entity.TripStatus> statuses);
 
 
+    @Query("""
+            SELECT t FROM Trip t WHERE t.ownerId=:userId OR EXISTS
+                (SELECT 1 FROM TripMember m WHERE m.tripId=t.id AND m.userId=:userId AND m.role=ru.shturmanai.entity.TripMemberRole.PARTICIPANT)
+            """)
+    Page<Trip> findVisibleByUserId(@Param("userId") Long userId, Pageable pageable);
+
     Page<Trip> findByOwnerId(Long ownerId, Pageable pageable);
 
     java.util.List<Trip> findByOwnerId(Long ownerId);

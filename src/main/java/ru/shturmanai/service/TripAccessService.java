@@ -104,12 +104,11 @@ public class TripAccessService {
     /** Роль пользователя в поездке; null — посторонний. */
     @Transactional(readOnly = true)
     public TripMemberRole roleOf(Long tripId, Long userId) {
-        return memberRepository.findByTripIdAndUserId(tripId, userId)
-                .map(TripMember::getRole)
-                .orElseGet(() -> {
-                    Trip trip = tripRepository.findById(tripId).orElse(null);
-                    return trip != null && trip.getOwnerId().equals(userId) ? TripMemberRole.OWNER : null;
-                });
+        Trip trip = tripRepository.findById(tripId).orElse(null);
+        if (trip == null) return null;
+        if (trip.getOwnerId().equals(userId)) return TripMemberRole.OWNER;
+        return memberRepository.existsByTripIdAndUserIdAndRole(tripId, userId, TripMemberRole.PARTICIPANT)
+                ? TripMemberRole.PARTICIPANT : null;
     }
 
     // ------------------------------------------------------------------
@@ -123,7 +122,7 @@ public class TripAccessService {
     @Transactional
     public CreatedInvitation createInvitation(Long ownerId, Long tripId) {
         Trip trip = editable(ownerId, tripId);
-        if (memberRepository.countByTripId(tripId) >= maxMembers()) {
+        if (1 + memberRepository.countByTripIdAndRole(tripId, TripMemberRole.PARTICIPANT) >= maxMembers()) {
             throw new BusinessRuleException(
                     "Достигнут предел участников поездки (" + maxMembers() + " вместе с владельцем)");
         }
@@ -162,7 +161,7 @@ public class TripAccessService {
             throw new BusinessRuleException("Срок действия приглашения истёк (24 часа)");
         }
         Long tripId = invitation.getTripId();
-        Trip trip = tripRepository.findById(tripId)
+        Trip trip = tripRepository.findByIdForUpdate(tripId)
                 .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
         if (trip.getOwnerId().equals(userId)
                 || memberRepository.existsByTripIdAndUserId(tripId, userId)) {
@@ -173,7 +172,7 @@ public class TripAccessService {
         if (consumed == 0) {
             throw new ConflictException("Приглашение уже использовано, отозвано или истекло");
         }
-        if (memberRepository.countByTripId(tripId) >= maxMembers()) {
+        if (1 + memberRepository.countByTripIdAndRole(tripId, TripMemberRole.PARTICIPANT) >= maxMembers()) {
             throw new BusinessRuleException(
                     "Группа заполнена: предел " + maxMembers() + " участников вместе с владельцем");
         }
@@ -193,6 +192,7 @@ public class TripAccessService {
     @Transactional
     public void revokeInvitation(Long ownerId, Long tripId, Long invitationId) {
         editable(ownerId, tripId);
+        tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
         Invitation invitation = invitationRepository.findById(invitationId)
                 .filter(inv -> inv.getTripId().equals(tripId))
                 .orElseThrow(() -> new NotFoundException("Приглашение не найдено"));
@@ -211,6 +211,7 @@ public class TripAccessService {
     @Transactional
     public void removeMember(Long actorId, Long tripId, Long memberUserId) {
         Trip trip = editable(actorId, tripId);
+        tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
         if (trip.getOwnerId().equals(memberUserId)) {
             throw new BusinessRuleException("Владельца нельзя исключить из поездки");
         }
@@ -224,7 +225,7 @@ public class TripAccessService {
     /** Участник сам покидает группу (0.7: «Самостоятельно покинуть группу — Да»). */
     @Transactional
     public void leaveGroup(Long userId, Long tripId) {
-        Trip trip = tripRepository.findById(tripId)
+        Trip trip = tripRepository.findByIdForUpdate(tripId)
                 .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
         if (trip.getOwnerId().equals(userId)) {
             throw new BusinessRuleException("Владелец управляет поездкой и не может её покинуть");
@@ -240,8 +241,14 @@ public class TripAccessService {
     /** Список участников вместе с владельцем (0.7). */
     @Transactional(readOnly = true)
     public List<TripMember> members(Long userId, Long tripId) {
-        readable(userId, tripId);
-        return memberRepository.findByTripIdOrderByCreatedAtAsc(tripId);
+        Trip trip = readable(userId, tripId);
+        TripMember owner = TripMember.ownerView(trip);
+        var result = new java.util.ArrayList<TripMember>();
+        result.add(owner);
+        memberRepository.findByTripIdOrderByCreatedAtAsc(tripId).stream()
+                .filter(m -> m.getRole() == TripMemberRole.PARTICIPANT && !m.getUserId().equals(trip.getOwnerId()))
+                .forEach(result::add);
+        return List.copyOf(result);
     }
 
     /** Предел участников: 6 вместе с владельцем, настраивается (0.7, 26). */

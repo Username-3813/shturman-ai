@@ -12,6 +12,13 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import ru.shturmanai.repository.UserRepository;
 import ru.shturmanai.repository.RefreshTokenRepository;
 import ru.shturmanai.security.OpsAccessFilter;
+import ru.shturmanai.security.AuthCookies;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.web.csrf.CsrfFilter;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.AndRequestMatcher;
 import ru.shturmanai.security.ClientIpResolver;
 import ru.shturmanai.security.TotpService;
 import ru.shturmanai.security.JwtAuthenticationFilter;
@@ -30,20 +37,29 @@ public class SecurityConfig {
                                                JwtService jwtService,
                                                RestSecurityErrorHandler errorHandler,
                                                TotpService totpService,
-                                               UserRepository users, RefreshTokenRepository sessions, ClientIpResolver ipResolver,
+                                               UserRepository users, RefreshTokenRepository sessions, ClientIpResolver ipResolver, AuthCookies authCookies,
                                                @Value("${app.ops.ip-allowlist:127.0.0.1/32}") String allowlist,
                                                @Value("${app.ops.totp-required:true}") boolean totpRequired) throws Exception {
     // Только внутри Spring Security, без второй регистрации в контейнере сервлетов.
     var opsAccessFilter = new OpsAccessFilter(totpService, users, allowlist, totpRequired, ipResolver);
     http
-            .csrf(csrf -> csrf.disable())
+            .csrf(csrf -> csrf
+                    .csrfTokenRepository(authCookies.csrfRepository())
+                    // All auth mutations, including login CSRF. Other APIs accept only explicit Bearer.
+                    .requireCsrfProtectionMatcher(new AndRequestMatcher(CsrfFilter.DEFAULT_CSRF_MATCHER,
+                            PathPatternRequestMatcher.pathPattern("/api/v1/auth/**"))))
             .sessionManagement(session -> session
                     .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .exceptionHandling(ex -> ex
                     .authenticationEntryPoint(errorHandler)
                     .accessDeniedHandler(errorHandler))
             .authorizeHttpRequests(auth -> auth
-                    .requestMatchers("/api/v1/auth/email/**", "/api/v1/auth/risk/**", "/api/v1/auth/logout-all").authenticated()
+                    .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/auth/registration-config",
+                            "/api/v1/auth/password/config", "/api/v1/share/{token}").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/register",
+                            "/api/v1/auth/refresh", "/api/v1/auth/logout",
+                            "/api/v1/auth/password/request", "/api/v1/auth/password/confirm").permitAll()
+                    .requestMatchers("/api/v1/ops/**").hasAnyRole("OPS", "ADMIN")
                     .requestMatchers(
                         "/",
                         "/index.html",
@@ -59,8 +75,6 @@ public class SecurityConfig {
                         "/swagger-ui.html",
                         "/swagger-ui/**",
                         "/v3/api-docs/**",
-                        "/api/v1/auth/**",
-                        "/api/v1/share/**",
                         "/api/v1/config").permitAll()
                     .anyRequest().authenticated())
             .addFilterBefore(new JwtAuthenticationFilter(jwtService, users, sessions),
@@ -69,6 +83,13 @@ public class SecurityConfig {
             .addFilterAfter(opsAccessFilter, UsernamePasswordAuthenticationFilter.class);
     return http.build();
 }
+
+    @Bean
+    public AuthCookies authCookies(@Value("${app.public-base-url:http://127.0.0.1}") String base, Environment env) {
+        boolean localProfile = env.acceptsProfiles(Profiles.of("dev", "test"))
+                && !env.acceptsProfiles(Profiles.of("prod", "staging"));
+        return new AuthCookies(base, localProfile);
+    }
 
     @Bean
     public ClientIpResolver clientIpResolver(@Value("${app.auth.trusted-proxies:}") String trustedProxies) {

@@ -41,7 +41,7 @@ public class ExportService {
     }
 
     public ExportFile startPdf(Long userId, Long tripId) {
-        tripService.getOwned(userId, tripId);
+        tripService.requireOwner(userId, tripId);
         // Квота экспорта PDF: 10 за сутки (НФТ-046) и аварийный выключатель
         quotaService.consume(userId, ru.shturmanai.service.quota.QuotaType.PDF_EXPORT);
         switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.EXPORT_PDF);

@@ -62,7 +62,7 @@ public class SharedLinkService {
 
     @Transactional
     public ShareLinkResponse create(Long userId, Long tripId, Integer expiresInDays) {
-        tripService.getOwned(userId, tripId);
+        tripService.requireOwner(userId, tripId);
 
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
@@ -89,7 +89,7 @@ public class SharedLinkService {
 
     @Transactional
     public void revoke(Long userId, Long tripId, Long linkId) {
-        tripService.getOwned(userId, tripId);
+        tripService.requireOwner(userId, tripId);
         SharedLink link = sharedLinkRepository.findByIdAndTripId(linkId, tripId)
                 .orElseThrow(() -> new NotFoundException("Ссылка не найдена"));
         sharedLinkRepository.delete(link);

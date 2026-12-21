@@ -46,6 +46,11 @@ import ru.shturmanai.exception.ProviderBudgetException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -807,6 +812,203 @@ class GenerationQueueIntegrationTest {
         }
         assertEquals(1L, jdbc.queryForObject("SELECT auth_version FROM users WHERE id=?", Long.class, owner));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*)::int FROM password_resets", Integer.class));
+    }
+
+    private record Csrf(String cookie, String token) {}
+
+    private HttpResponse<String> http(HttpClient client, String method, String path, String body,
+                                      String cookie, String csrf, String access) throws Exception {
+        String base = "http://127.0.0.1:" + app.getEnvironment().getRequiredProperty("local.server.port");
+        var builder = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(15))
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+        if (body != null) builder.header("Content-Type", "application/json");
+        if (cookie != null) builder.header("Cookie", cookie);
+        if (csrf != null) builder.header("X-CSRF-TOKEN", csrf);
+        if (access != null) builder.header("Authorization", "Bearer " + access);
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private tools.jackson.databind.JsonNode json(String body) {
+        return app.getBean(tools.jackson.databind.json.JsonMapper.class).readTree(body);
+    }
+
+    private String cookieHeader(HttpResponse<String> response, String name) {
+        return response.headers().allValues("Set-Cookie").stream()
+                .filter(v -> v.startsWith(name + "=")).findFirst().orElseThrow();
+    }
+
+    private String pair(String header) { return header.split(";", 2)[0]; }
+
+    private Csrf csrf(HttpClient client) throws Exception {
+        var response = http(client, "GET", "/api/v1/auth/csrf", null, null, null, null);
+        assertEquals(200, response.statusCode(), response.body());
+        String cookie = cookieHeader(response, "shturman-dev-csrf");
+        assertTrue(cookie.contains("HttpOnly"));
+        assertTrue(cookie.contains("SameSite=Strict"));
+        assertEquals("X-CSRF-TOKEN", json(response.body()).path("headerName").asString());
+        String token = json(response.body()).path("token").asString();
+        assertFalse(token.isBlank());
+        return new Csrf(pair(cookie), token);
+    }
+
+    @Test
+    void cookieAuthRequiresCsrfRotatesAndNeverReturnsRefreshInJson() throws Exception {
+        long owner = account();
+        String login = app.getBean(tools.jackson.databind.json.JsonMapper.class)
+                .writeValueAsString(new LoginRequest(email(owner), "OldPass123"));
+        try (var client = HttpClient.newHttpClient()) {
+            var csrf = csrf(client);
+            assertEquals(403, http(client, "POST", "/api/v1/auth/login", login, null, null, null).statusCode());
+            assertEquals(403, http(client, "POST", "/api/v1/auth/login", login, csrf.cookie(), null, null).statusCode());
+            assertEquals(403, http(client, "POST", "/api/v1/auth/login", login, csrf.cookie(), "wrong", null).statusCode());
+            var logged = http(client, "POST", "/api/v1/auth/login", login, csrf.cookie(), csrf.token(), null);
+            assertEquals(200, logged.statusCode(), logged.body());
+            assertFalse(json(logged.body()).has("refreshToken"));
+            String firstAccess = json(logged.body()).path("accessToken").asString();
+            String set = cookieHeader(logged, "shturman-dev-refresh");
+            assertTrue(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Max-Age="), set);
+            String first = pair(set);
+            String both = csrf.cookie() + "; " + first;
+            assertEquals(401, http(client, "GET", "/api/v1/users/me", null, both, null, null).statusCode());
+            assertEquals(200, http(client, "GET", "/api/v1/users/me", null, null, null, firstAccess).statusCode());
+            assertEquals(403, http(client, "POST", "/api/v1/auth/refresh", null, both, null, null).statusCode());
+            assertEquals(403, http(client, "POST", "/api/v1/auth/logout", null, both, null, null).statusCode());
+            String bodyToken = first.substring(first.indexOf('=') + 1);
+            assertEquals(401, http(client, "POST", "/api/v1/auth/refresh",
+                    "{\"refreshToken\":\"" + bodyToken + "\"}", csrf.cookie(), csrf.token(), null).statusCode());
+            var rotated = http(client, "POST", "/api/v1/auth/refresh", null, both, csrf.token(), null);
+            assertEquals(200, rotated.statusCode(), rotated.body());
+            String second = pair(cookieHeader(rotated, "shturman-dev-refresh"));
+            assertNotEquals(first, second);
+            assertFalse(json(rotated.body()).has("refreshToken"));
+            String secondAccess = json(rotated.body()).path("accessToken").asString();
+            var replay = http(client, "POST", "/api/v1/auth/refresh", null, both, csrf.token(), null);
+            assertEquals(401, replay.statusCode(), replay.body());
+            assertTrue(cookieHeader(replay, "shturman-dev-refresh").contains("Max-Age=0"));
+            assertEquals(401, http(client, "GET", "/api/v1/users/me", null, null, null, secondAccess).statusCode());
+            assertEquals(401, http(client, "POST", "/api/v1/auth/refresh", null, csrf.cookie() + "; " + second, csrf.token(), null).statusCode());
+            var again = http(client, "POST", "/api/v1/auth/login", login, csrf.cookie(), csrf.token(), null);
+            assertEquals(200, again.statusCode());
+            String active = pair(cookieHeader(again, "shturman-dev-refresh"));
+            var logout = http(client, "POST", "/api/v1/auth/logout", null, csrf.cookie() + "; " + active, csrf.token(), null);
+            assertEquals(204, logout.statusCode());
+            assertTrue(cookieHeader(logout, "shturman-dev-refresh").contains("Max-Age=0"));
+            assertEquals(401, http(client, "GET", "/api/v1/users/me", null, null, null,
+                    json(again.body()).path("accessToken").asString()).statusCode());
+        }
+    }
+
+    @Test
+    void sessionListIsScopedAndRevocationCannotAffectOtherAccount() throws Exception {
+        long owner = account(), stranger = account();
+        var auth = app.getBean(AuthService.class);
+        var one = auth.login(new LoginRequest(email(owner), "OldPass123"));
+        var two = auth.login(new LoginRequest(email(owner), "OldPass123"));
+        var foreign = auth.login(new LoginRequest(email(stranger), "OldPass123"));
+        var jwt = app.getBean(JwtService.class);
+        var otherId = jwt.parseAccessToken(two.accessToken()).orElseThrow().familyId();
+        var foreignId = jwt.parseAccessToken(foreign.accessToken()).orElseThrow().familyId();
+        try (var client = HttpClient.newHttpClient()) {
+            var csrf = csrf(client);
+            var list = http(client, "GET", "/api/v1/auth/sessions", null, null, null, one.accessToken());
+            assertEquals(200, list.statusCode(), list.body());
+            assertEquals(2, json(list.body()).size());
+            assertFalse(list.body().contains(foreignId.toString()));
+            assertTrue(list.body().contains(otherId.toString()));
+            assertTrue(list.body().contains("\"current\":true"));
+            assertFalse(list.body().contains(two.refreshToken()));
+            assertEquals(404, http(client, "DELETE", "/api/v1/auth/sessions/" + foreignId,
+                    null, csrf.cookie(), csrf.token(), one.accessToken()).statusCode());
+            assertTrue(acceptedAccess(foreign.accessToken()));
+            assertEquals(403, http(client, "DELETE", "/api/v1/auth/sessions/" + otherId,
+                    null, csrf.cookie(), null, one.accessToken()).statusCode());
+            assertEquals(204, http(client, "DELETE", "/api/v1/auth/sessions/" + otherId,
+                    null, csrf.cookie(), csrf.token(), one.accessToken()).statusCode());
+            assertTrue(acceptedAccess(one.accessToken()));
+            assertFalse(acceptedAccess(two.accessToken()));
+            assertEquals(1, json(http(client, "GET", "/api/v1/auth/sessions",
+                    null, null, null, one.accessToken()).body()).size());
+            assertEquals(204, http(client, "POST", "/api/v1/auth/logout-all",
+                    null, csrf.cookie(), csrf.token(), one.accessToken()).statusCode());
+            assertFalse(acceptedAccess(one.accessToken()));
+            assertTrue(acceptedAccess(foreign.accessToken()));
+        }
+    }
+
+    @Test
+    void expiredFamiliesAreCleanedButActiveRotatedHashesRemain() {
+        long owner = account();
+        var auth = app.getBean(AuthService.class);
+        var initial = auth.login(new LoginRequest(email(owner), "OldPass123"));
+        var rotated = auth.refresh(initial.refreshToken());
+        var family = app.getBean(JwtService.class).parseAccessToken(rotated.accessToken()).orElseThrow().familyId();
+        var service = app.getBean(ru.shturmanai.service.SessionService.class);
+        service.cleanup();
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*)::int FROM refresh_tokens WHERE family_id=?", Integer.class, family));
+        jdbc.update("UPDATE refresh_tokens SET expires_at=(now() AT TIME ZONE 'UTC')-interval '1 minute', family_expires_at=(now() AT TIME ZONE 'UTC')-interval '1 minute' WHERE family_id=?", family);
+        service.cleanup();
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*)::int FROM refresh_tokens WHERE family_id=?", Integer.class, family));
+    }
+
+    @Test
+    void participantMayReadButCannotChangeArchiveDeleteShareOrExportTrip() throws Exception {
+        long owner = account(), member = account(), stranger = account(), another = user();
+        long tripId = trip(owner);
+        var access = app.getBean(ru.shturmanai.service.TripAccessService.class);
+        access.acceptInvitation(member, access.createInvitation(owner, tripId).token());
+        access.acceptInvitation(another, access.createInvitation(owner, tripId).token());
+        assertEquals(3, access.members(member, tripId).size());
+        var auth = app.getBean(AuthService.class);
+        var memberJwt = auth.login(new LoginRequest(email(member), "OldPass123")).accessToken();
+        var ownerJwt = auth.login(new LoginRequest(email(owner), "OldPass123")).accessToken();
+        var strangerJwt = auth.login(new LoginRequest(email(stranger), "OldPass123")).accessToken();
+        String path = "/api/v1/trips/" + tripId;
+        String valid = "{\"title\":\"Changed\",\"version\":0}";
+        try (var client = HttpClient.newHttpClient()) {
+            assertEquals(200, http(client, "GET", path, null, null, null, memberJwt).statusCode());
+            var visible = http(client, "GET", "/api/v1/trips", null, null, null, memberJwt);
+            assertEquals(200, visible.statusCode());
+            assertEquals(1, json(visible.body()).path("content").size(), visible.body());
+            assertEquals("PARTICIPANT", json(visible.body()).path("content").get(0).path("myRole").asString());
+            assertEquals(404, http(client, "GET", path, null, null, null, strangerJwt).statusCode());
+            assertEquals(403, http(client, "PATCH", path, valid, null, null, memberJwt).statusCode());
+            assertEquals(403, http(client, "POST", path + "/archive", null, null, null, memberJwt).statusCode());
+            assertEquals(403, http(client, "DELETE", path, null, null, null, memberJwt).statusCode());
+            assertEquals(403, http(client, "POST", path + "/share-links", "{}", null, null, memberJwt).statusCode());
+            assertEquals(403, http(client, "POST", path + "/exports/pdf", null, null, null, memberJwt).statusCode());
+            assertEquals(403, http(client, "POST", path + "/weather-advice", null, null, null, memberJwt).statusCode());
+            assertEquals(404, http(client, "PATCH", path, valid, null, null, strangerJwt).statusCode());
+            assertEquals(200, http(client, "PATCH", path, valid, null, null, ownerJwt).statusCode());
+            access.removeMember(owner, tripId, member);
+            assertEquals(404, http(client, "GET", path, null, null, null, memberJwt).statusCode());
+            assertEquals(404, http(client, "DELETE", path, null, null, null, memberJwt).statusCode());
+            assertEquals(200, http(client, "GET", path, null, null, null, ownerJwt).statusCode());
+        }
+    }
+
+    @Test
+    void separateInvitationsCannotOverfillGroupAndOwnerCountsInLimit() throws Exception {
+        long owner = user(), tripId = trip(owner);
+        var access = app.getBean(ru.shturmanai.service.TripAccessService.class);
+        for (int i=0; i<4; i++) access.acceptInvitation(user(), access.createInvitation(owner, tripId).token());
+        assertEquals(5, access.members(owner, tripId).size());
+        String first = access.createInvitation(owner, tripId).token(), second = access.createInvitation(owner, tripId).token();
+        long left = user(), right = user();
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> tryAccept(access, left, first, barrier));
+            var b = pool.submit(() -> tryAccept(access, right, second, barrier));
+            assertNotEquals(a.get(15, TimeUnit.SECONDS), b.get(15, TimeUnit.SECONDS));
+        }
+        assertEquals(6, access.members(owner, tripId).size());
+        assertThrows(ru.shturmanai.exception.BusinessRuleException.class, () -> access.createInvitation(owner, tripId));
+        assertEquals(5, jdbc.queryForObject("SELECT COUNT(*)::int FROM invitations WHERE trip_id=? AND used_at IS NOT NULL", Integer.class, tripId));
+    }
+
+    private boolean tryAccept(ru.shturmanai.service.TripAccessService access, long user, String token, CyclicBarrier barrier) throws Exception {
+        barrier.await(10, TimeUnit.SECONDS);
+        try { access.acceptInvitation(user, token); return true; }
+        catch (ru.shturmanai.exception.BusinessRuleException e) { return false; }
     }
 
     @Test

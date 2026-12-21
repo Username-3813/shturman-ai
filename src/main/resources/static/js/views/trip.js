@@ -40,7 +40,8 @@ async function loadData(ctx) {
     ctx.trip = trip;
     ctx.itinerary = itinerary;
     ctx.budget = budget;
-    ctx.editable = EDITABLE.includes(trip.status);
+    ctx.owner = trip.myRole === 'OWNER';
+    ctx.editable = ctx.owner && EDITABLE.includes(trip.status);
 }
 
 function actionButton(act, icon, text, cls) {
@@ -61,25 +62,25 @@ function renderHead(ctx) {
     if (ctx.editable) {
         primary.push(actionButton('edit', 'fa-solid fa-pen', 'Изменить', CLS.ghost));
     }
-    if (t.status === 'READY') {
+    if (ctx.owner && t.status === 'READY') {
         primary.push(actionButton('start', 'fa-solid fa-play', 'Начать поездку', CLS.primary));
     }
-    if (t.status === 'ACTIVE') {
+    if (ctx.owner && t.status === 'ACTIVE') {
         primary.push(actionButton('finish', 'fa-solid fa-flag-checkered', 'Завершить', CLS.primary));
     }
     if (ctx.editable) {
         primary.push(actionButton('places', 'fa-solid fa-magnifying-glass-location', 'Места 2ГИС', CLS.ghost));
     }
-    menu.push(menuItem('export', 'fa-solid fa-file-pdf', 'Экспорт в PDF'));
+    if (ctx.owner) menu.push(menuItem('export', 'fa-solid fa-file-pdf', 'Экспорт в PDF'));
     menu.push(menuItem('ics', 'fa-regular fa-calendar-plus', 'Календарь (.ics)'));
-    menu.push(menuItem('share', 'fa-solid fa-share-nodes', 'Поделиться'));
+    if (ctx.owner) menu.push(menuItem('share', 'fa-solid fa-share-nodes', 'Поделиться'));
     if (ctx.editable) {
         menu.push(menuItem('cancel', 'fa-solid fa-ban', 'Отменить поездку', true));
     }
-    if (t.status === 'COMPLETED' || t.status === 'CANCELED') {
+    if (ctx.owner && (t.status === 'COMPLETED' || t.status === 'CANCELED')) {
         menu.push(menuItem('archive', 'fa-solid fa-box-archive', 'В архив'));
     }
-    menu.push(menuItem('delete', 'fa-regular fa-trash-can', 'Удалить', true));
+    if (ctx.owner) menu.push(menuItem('delete', 'fa-regular fa-trash-can', 'Удалить', true));
     const actions = [
         ...primary,
         `<div class="relative" data-menu-wrap>

@@ -2,7 +2,6 @@ package ru.shturmanai.service;
 
 import ru.shturmanai.dto.request.LoginRequest;
 import ru.shturmanai.dto.request.RegisterRequest;
-import ru.shturmanai.dto.response.TokenResponse;
 import ru.shturmanai.entity.User;
 import ru.shturmanai.exception.BadRequestException;
 import ru.shturmanai.exception.ConflictException;
@@ -16,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.time.LocalDateTime;
 
 @Service
 public class AuthService {
@@ -43,7 +43,7 @@ public class AuthService {
     }
 
     @Transactional
-    public TokenResponse register(RegisterRequest request) {
+    public AuthResult register(RegisterRequest request) {
         if (request.password().getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new BadRequestException("Пароль не должен быть длиннее 72 байт");
         }
@@ -66,7 +66,7 @@ public class AuthService {
     }
 
     @Transactional
-    public TokenResponse login(LoginRequest request) {
+    public AuthResult login(LoginRequest request) {
         User user = userRepository.findByEmailForAuthUpdate(normalizeEmail(request.email()))
                 .orElseThrow(() -> new UnauthorizedException(BAD_CREDENTIALS));
 
@@ -77,7 +77,7 @@ public class AuthService {
         return issueTokens(user);
     }
 
-    public TokenResponse refresh(String refreshToken) {
+    public AuthResult refresh(String refreshToken) {
         // rotate фиксирует отзыв семейства до возврата ошибки.
         var session = refreshTokenService.rotate(refreshToken)
                 .orElseThrow(() -> new UnauthorizedException("Недействительный refresh-токен"));
@@ -97,16 +97,21 @@ public class AuthService {
         refreshTokenService.revokeAllForUser(userId);
     }
 
-    private TokenResponse issueTokens(User user) {
+    /** Internal result, never serialized by the controller. */
+    public record AuthResult(String accessToken, String refreshToken, long expiresIn, LocalDateTime refreshExpiresAt) {
+        @Override public String toString() { return "AuthResult[credentials=redacted]"; }
+    }
+
+    private AuthResult issueTokens(User user) {
         return response(user, refreshTokenService.create(user));
     }
 
-    private TokenResponse response(User user, RefreshTokenService.IssuedSession issued) {
-        return new TokenResponse(
+    private AuthResult response(User user, RefreshTokenService.IssuedSession issued) {
+        return new AuthResult(
                 jwtService.generateAccessToken(user, issued.familyId()),
                 issued.rawToken(),
-                "Bearer",
-                jwtService.getAccessTtlSeconds());
+                jwtService.getAccessTtlSeconds(),
+                issued.expiresAt());
     }
 
     private String normalizeEmail(String email) {

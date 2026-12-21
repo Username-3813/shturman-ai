@@ -38,7 +38,7 @@ export function initWeatherAdvice(container, ctx) {
         <div class="${CLS.card} p-5">
             <div class="flex items-center justify-between gap-2">
                 <h2 class="text-lg font-bold"><i class="fa-solid fa-cloud-sun text-brand-600"></i> Советы по погоде</h2>
-                <button data-act="refresh" class="${CLS.btn} ${CLS.ghost} px-3 py-1.5 text-sm" ${loading ? 'disabled' : ''}>
+                <button data-act="refresh" class="${CLS.btn} ${CLS.ghost} px-3 py-1.5 text-sm" ${loading || !ctx.owner ? 'disabled' : ''}>
                     <i class="fa-solid ${hasAdvice ? 'fa-rotate' : 'fa-wand-magic-sparkles'}"></i>
                     ${hasAdvice ? 'Обновить' : 'Спросить AI'}</button>
             </div>
@@ -101,7 +101,7 @@ export function initWeatherAdvice(container, ctx) {
     }
 
     root.addEventListener('click', async (event) => {
-        if (!event.target.closest('[data-act="refresh"]')) return;
+        if (!ctx.owner || !event.target.closest('[data-act="refresh"]')) return;
         await generate();
     });
 

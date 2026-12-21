@@ -31,6 +31,7 @@ class SecurityConfigTest {
     void springBuildsChainWithOneOpsFilterAfterJwt() {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
+            context.getEnvironment().setActiveProfiles("test");
             context.register(SecurityConfig.class, Dependencies.class);
             context.refresh();
             var filters = context.getBean("securityFilterChain", SecurityFilterChain.class).getFilters();
