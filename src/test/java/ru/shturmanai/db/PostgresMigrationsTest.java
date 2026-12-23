@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * Интеграционная проверка миграций Flyway на настоящем PostgreSQL (НФТ-032, этап 1 ТЗ 5.0).
- * Все миграции V1…V25 должны накатываться с нуля, повторный запуск идемпотентен,
+ * Все миграции V1…V26 должны накатываться с нуля, повторный запуск идемпотентен,
  * схема содержит ожидаемые таблицы и ограничения.
  */
 class PostgresMigrationsTest {
@@ -56,8 +56,8 @@ class PostgresMigrationsTest {
     void allMigrationsApplyOnFreshDatabase() {
         Flyway flyway = flyway("m_test_fresh");
         var result = flyway.migrate();
-        assertEquals(25, result.migrationsExecuted,
-                "Все 25 миграций должны примениться на чистой базе (V1…V25)");
+        assertEquals(26, result.migrationsExecuted,
+                "Все 26 миграций должны примениться на чистой базе (V1…V26)");
 
         // Повторный запуск ничего не применяет (идемпотентность применения)
         var rerun = flyway.migrate();
@@ -75,7 +75,7 @@ class PostgresMigrationsTest {
                 "export_files", "day_weather", "packing_items", "weather_advices",
                 "trip_members", "invitations", "expenses", "usage_counters",
                 "idempotency_records", "app_settings", "app_settings_history",
-                "service_switches", "audit_events", "provider_usage", "provider_budget_thresholds", "auth_attempts", "captcha_uses", "email_verifications", "account_restrictions", "password_resets", "weather_rebuild_previews"}) {
+                "service_switches", "audit_events", "provider_usage", "provider_budget_thresholds", "auth_attempts", "captcha_uses", "email_verifications", "account_restrictions", "password_resets", "weather_rebuild_previews", "weather_monitors"}) {
             assertTrue(tables.contains(expected), "Отсутствует таблица " + expected);
         }
     }
@@ -169,7 +169,7 @@ class PostgresMigrationsTest {
                     VALUES (1,repeat('a',64),NOW()+interval '1 day',NOW(),gen_random_uuid(),NOW()+interval '2 days')
                     """);
         }
-        assertEquals(5, flyway(schema).migrate().migrationsExecuted);
+        assertEquals(6, flyway(schema).migrate().migrationsExecuted);
         try (Connection c = postgres.getPostgresDatabase().getConnection(); Statement st = c.createStatement()) {
             st.execute("SET search_path TO " + schema);
             try (ResultSet rs = st.executeQuery("SELECT revoked FROM refresh_tokens WHERE user_id=1")) {

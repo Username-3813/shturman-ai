@@ -94,25 +94,21 @@ public class WeatherRebuildService {
         var now=LocalDateTime.now(ZoneId.of(trip.getCityTimezone()));
         store.requireCurrent(user,trip.getId(),claim);
         switches.requireEnabled(ServiceSwitch.Service.WEATHER);
-        WeatherForecast forecast=weather.getLocalForecast(trip.getCityLatitude(),trip.getCityLongitude(),
-                trip.getStartDate(),trip.getEndDate(),trip.getCityTimezone());
-        var policy=thresholds();
-        var evaluator=new WeatherRiskEvaluator(forecast,trip.getCityTimezone(),policy);
-        List<WeatherRebuildPreviewResponse.Risk> reports=new ArrayList<>();
+        Instant forecastAt=claim.forecastCache()==null?Instant.now():claim.forecastCache().at();
+        WeatherForecast forecast=claim.forecastCache()==null
+                ?weather.getLocalForecast(trip.getCityLatitude(),trip.getCityLongitude(),
+                    trip.getStartDate(),trip.getEndDate(),trip.getCityTimezone())
+                :claim.forecastCache().forecast();
+        var policy=WeatherMonitorPolicy.thresholds(settings);
+        var assessment=WeatherMonitorPolicy.assess(trip,claim.days(),forecast,policy,Instant.now());
+        var reports=assessment.risks();
         List<String> warnings=new ArrayList<>();
         Map<Long,Set<Long>> targets=new LinkedHashMap<>();
-        if (!evaluator.available()) warnings.add("FORECAST_UNAVAILABLE: почасовой прогноз недоступен, маршрут не меняется");
-        else for (var day:claim.days()) {
-            for (var p:day.points()) {
-                var risk=evaluator.assess(day.date(),p,now);
-                if (!risk.adverse() && !risk.incomplete()) continue;
-                boolean protectedPoint=!PartialRoutePlanner.canAttemptPoint(day.points(),p.getId(),day.date(),now);
-                reports.add(new WeatherRebuildPreviewResponse.Risk(day.id(),p.getId(),day.date(),p.getName(),p.getExposure().name(),
-                        p.getStartTime(),p.getEndTime(),risk.reasons(),risk.incomplete(),protectedPoint));
-                if (risk.adverse() && !protectedPoint
-                        && (p.getExposure()==PlaceExposure.OUTDOOR || p.getExposure()==PlaceExposure.MIXED))
-                    targets.computeIfAbsent(day.id(),x -> new LinkedHashSet<>()).add(p.getId());
-            }
+        if (!assessment.available()) warnings.add("FORECAST_UNAVAILABLE: почасовой прогноз недоступен, маршрут не меняется");
+        else for (var report:reports) {
+            if (!report.reasons().isEmpty() && !report.protectedPoint()
+                    && ("OUTDOOR".equals(report.exposure()) || "MIXED".equals(report.exposure())))
+                targets.computeIfAbsent(report.dayId(),x->new LinkedHashSet<>()).add(report.pointId());
         }
         List<ApprovedWeatherRebuild.Replacement> replacements=new ArrayList<>();
         List<WeatherRebuildPreviewResponse.Alternative> alternatives=new ArrayList<>();
@@ -165,20 +161,8 @@ public class WeatherRebuildService {
             warnings.add("FORECAST_INCOMPLETE: часть часов без данных");
         warnings.add("Пороговые правила оценивают комфорт посещения, не безопасность дороги; цены альтернатив не подтверждены");
         var response=new WeatherRebuildPreviewResponse(claim.id(),trip.getId(),trip.getVersion(),claim.claimedAt(),
-                claim.expiresAt(),evaluator.available(),List.copyOf(reports),List.copyOf(alternatives),List.copyOf(warnings));
-        return new WeatherPreviewStore.Payload(response,List.copyOf(replacements),forecast,policy);
+                claim.expiresAt(),assessment.available(),List.copyOf(reports),List.copyOf(alternatives),List.copyOf(warnings));
+        return new WeatherPreviewStore.Payload(response,List.copyOf(replacements),forecast,policy,forecastAt);
     }
 
-    private WeatherRiskEvaluator.Thresholds thresholds() {
-        return new WeatherRiskEvaluator.Thresholds(
-                decimal("rebuild-precipitation-mm",1,0.1,50),
-                (int)decimal("rebuild-precipitation-probability",70,1,100),
-                decimal("rebuild-wind-kmh",40,10,150),
-                decimal("rebuild-cold-c",-15,-60,0),
-                decimal("rebuild-heat-c",32,20,60));
-    }
-    private double decimal(String key,double base,double min,double max) {
-        double value=settings.getDecimal("app.weather."+key,java.math.BigDecimal.valueOf(base)).doubleValue();
-        return Double.isFinite(value) && value>=min && value<=max ? value : base;
-    }
 }

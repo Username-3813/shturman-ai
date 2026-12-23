@@ -24,6 +24,17 @@ public class AsyncConfig {
         executor.initialize();
         return executor;
     }
+    @Bean(name = "weatherMonitorExecutor")
+    public Executor weatherMonitorExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(0);
+        executor.setThreadNamePrefix("weather-monitor-");
+        executor.initialize();
+        return executor;
+    }
+
     @Bean(name = "passwordResetMailExecutor")
     public Executor passwordResetMailExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();

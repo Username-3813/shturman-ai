@@ -27,19 +27,20 @@ public class WeatherPreviewStore {
     private final SwitchService switches;
     private final SettingsService settings;
     private final JsonMapper json;
+    private final WeatherMonitorStore monitor;
 
     public WeatherPreviewStore(JdbcTemplate jdbc, TripRepository trips, TripService tripService,
                                DayPlanRepository days, RoutePointRepository points, QuotaService quotas,
-                               SwitchService switches, SettingsService settings, JsonMapper json) {
+                               SwitchService switches, SettingsService settings, JsonMapper json, WeatherMonitorStore monitor) {
         this.jdbc=jdbc; this.trips=trips; this.tripService=tripService; this.days=days;
-        this.points=points; this.quotas=quotas; this.switches=switches; this.settings=settings; this.json=json;
+        this.points=points; this.quotas=quotas; this.switches=switches; this.settings=settings; this.json=json; this.monitor=monitor;
     }
 
     public record Payload(WeatherRebuildPreviewResponse response, List<ApprovedWeatherRebuild.Replacement> replacements,
                           ru.shturmanai.integration.weather.WeatherForecast forecast,
-                          ru.shturmanai.ai.WeatherRiskEvaluator.Thresholds thresholds) {}
+                          ru.shturmanai.ai.WeatherRiskEvaluator.Thresholds thresholds, Instant forecastAt) {}
     public record DaySlots(Long id, LocalDate date, List<RoutePoint> points) {}
-    public record Claim(UUID id, Instant claimedAt, Instant expiresAt, Trip trip, List<DaySlots> days, Payload cached) {}
+    public record Claim(UUID id, Instant claimedAt, Instant expiresAt, Trip trip, List<DaySlots> days, Payload cached, WeatherMonitorStore.CachedForecast forecastCache) {}
     private record Row(UUID id, long version, String state, Instant claimedAt, Instant expiresAt, String payload) {}
 
     /** Лок на поездке сериализует претензии к снимку даже с разными ключами, включая несколько экземпляров. */
@@ -52,7 +53,7 @@ public class WeatherPreviewStore {
             if (existing.version() == trip.getVersion() && existing.expiresAt().isAfter(now)
                     && "READY".equals(existing.state())) {
                 return new Claim(existing.id(), existing.claimedAt(), existing.expiresAt(), trip, List.of(),
-                        json.readValue(existing.payload(), Payload.class));
+                        json.readValue(existing.payload(), Payload.class),null);
             }
             if (("CHECKING".equals(existing.state()) || "FAILED".equals(existing.state())) && existing.expiresAt().isAfter(now)
                     || existing.claimedAt().plusSeconds(600).isAfter(now)
@@ -65,11 +66,14 @@ public class WeatherPreviewStore {
                         && !d.getDate().isAfter(trip.getEndDate())).toList();
         if (all.isEmpty()) throw new ConflictException("Нет предстоящих дней маршрута");
         switches.requireEnabled(ServiceSwitch.Service.WEATHER);
+        var forecastCache=monitor.forManual(trip,now);
         // Одна принятая проверка расходует существующую квоту погодных советов.
         quotas.consume(user, QuotaType.WEATHER_ADVICE);
         UUID id = UUID.randomUUID();
         int minutes = Math.max(10, Math.min(360, settings.getInt("app.weather.preview-valid-minutes", 360)));
         Instant validUntil = now.plusSeconds(minutes * 60L);
+        if (forecastCache!=null && forecastCache.at().plusSeconds(21600).isBefore(validUntil))
+            validUntil=forecastCache.at().plusSeconds(21600);
         jdbc.update("""
                 INSERT INTO weather_rebuild_previews(trip_id,preview_id,route_version,state,claimed_at,expires_at)
                 VALUES (?,?,?,'CHECKING',?,?)
@@ -78,7 +82,7 @@ public class WeatherPreviewStore {
                 """, tripId, id, version, utc(now), utc(now.plusSeconds(600)));
         List<DaySlots> slots = all.stream().map(d -> new DaySlots(d.getId(), d.getDate(),
                 List.copyOf(points.findByDayPlanIdOrderByOrderIndex(d.getId())))).toList();
-        return new Claim(id, now, validUntil, trip, slots, null);
+        return new Claim(id, now, validUntil, trip, slots, null, forecastCache);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)

@@ -134,6 +134,10 @@ public class OpsService {
             budgetLock.acquire();
             authLock.acquire();
         }
+        if (key.startsWith("app.weather.monitor-")) {
+            WeatherMonitorPolicy.validateSetting(key,value,reason);
+            budgetLock.acquire();
+        }
         if (key.equals("app.quotas.full-generation-per-day") || key.equals("app.quotas.full-generation-attempts-per-day")) {
             try {
                 int n = Integer.parseInt(value.trim());

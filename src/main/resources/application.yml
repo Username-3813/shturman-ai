@@ -173,6 +173,13 @@ app:
     connect-timeout-seconds: ${WEATHER_CONNECT_TIMEOUT_SECONDS}
     read-timeout-seconds: ${WEATHER_READ_TIMEOUT_SECONDS}
     preview-valid-minutes: 360
+    # Включается OPS только после подтверждения условий и бюджета Open-Meteo.
+    monitor-enabled: false
+    monitor-lead-hours: 48
+    monitor-interval-hours: 6
+    monitor-user-checks-per-day: 8
+    monitor-batch-size: 4
+    monitor-poll-ms: 60000
     rebuild-precipitation-mm: 1
     rebuild-precipitation-probability: 70
     rebuild-wind-kmh: 40

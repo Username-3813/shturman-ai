@@ -116,7 +116,7 @@ class GenerationQueueIntegrationTest {
     @BeforeEach
     void clear() {
         jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions, password_resets RESTART IDENTITY CASCADE");
-        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%'");
+        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%' OR key LIKE 'app.weather.monitor-%'");
         jdbc.update("UPDATE service_switches SET enabled=(service<>'REGISTRATION')");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%' OR key LIKE 'app.quotas.partial-rebuild%' OR key='app.quotas.reserve-rebuild-per-day'");
     }
@@ -1197,6 +1197,308 @@ class GenerationQueueIntegrationTest {
         assertEquals(oldFirst,pointSnapshot(first));
         assertEquals(oldSecond,pointSnapshot(second));
         assertEquals(version,routeVersion(trip));
+    }
+
+    private void monitorSetting(String key,String value) {
+        jdbc.update("""
+                INSERT INTO app_settings(key,value,value_type,version,updated_at)
+                VALUES (?,?,'STRING',1,NOW()) ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                ""","app.weather.monitor-"+key,value);
+    }
+
+    private ru.shturmanai.service.WeatherMonitorStore monitorStore() {
+        return app.getBean(ru.shturmanai.service.WeatherMonitorStore.class);
+    }
+
+    private ru.shturmanai.service.WeatherMonitorService monitor(ru.shturmanai.integration.weather.WeatherClient weather) {
+        configureBudget(1000,1000);
+        monitorSetting("enabled","true");
+        return new ru.shturmanai.service.WeatherMonitorService(monitorStore(),weather,
+                app.getBean(ru.shturmanai.service.SettingsService.class),app.getBean(ru.shturmanai.service.SwitchService.class),
+                app.getBean(ru.shturmanai.service.auth.AccountRiskService.class),
+                app.getBean(ru.shturmanai.service.provider.ProviderBudgetPolicy.class));
+    }
+
+    private ru.shturmanai.integration.weather.WeatherClient weatherMock(LocalDate date) {
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(rainyForecast(date));
+        return weather;
+    }
+
+    private void forceMonitorDue(long trip) {
+        // Пропускаем часы без sleeps и соблюдаем V26 CHECK constraints.
+        jdbc.update("""
+                UPDATE weather_monitors SET last_attempt_at=now()-interval '7 hours',
+                  lease_until=now()-interval '7 hours',
+                  next_check_at=now()-interval '1 minute'
+                WHERE trip_id=?
+                """,trip);
+    }
+
+    private java.time.Instant monitorDue(long trip) {
+        return jdbc.queryForObject("SELECT next_check_at FROM weather_monitors WHERE trip_id=?",
+                (rs,n)->rs.getObject(1,java.time.OffsetDateTime.class).toInstant(),trip);
+    }
+
+    @Test
+    void monitorBeforeTripChecksOnceThenSchedulesArrivalAndNeverChangesRoute() {
+        long owner=user(), trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        jdbc.update("UPDATE trips SET arrival_time=TIME '12:00' WHERE id=?",trip);
+        long version=routeVersion(trip);
+        long park=pointId(trip,"a-park");
+        String before=pointSnapshot(park);
+        var weather=weatherMock(date);
+        var service=monitor(weather);
+        assertTrue(service.runOne());
+        assertFalse(service.runOne());
+        assertEquals(date.atTime(12,0).atZone(java.time.ZoneId.of("Europe/Moscow")).toInstant(),monitorDue(trip));
+        var state=monitorStore().find(owner,trip);
+        assertEquals("READY",state.state());
+        assertNotNull(state.notification());
+        assertFalse(state.notification().stale());
+        assertEquals(park,state.notification().risks().getFirst().pointId());
+        assertEquals(version,routeVersion(trip));
+        assertEquals(before,pointSnapshot(park));
+        assertEquals(0,counter(owner,"WEATHER_ADVICE"));
+        assertEquals(1,counter(owner,"WEATHER_MONITOR"));
+        assertEquals(0,partialUsed(owner,"DAY","PARTIAL_REBUILD"));
+        org.mockito.Mockito.verify(weather).getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.eq("Europe/Moscow"));
+        long stranger=user();
+        assertEquals(1,monitorStore().inbox(owner,true,50).size());
+        assertTrue(monitorStore().inbox(stranger,false,50).isEmpty());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->monitorStore().find(stranger,trip));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->monitorStore().read(stranger,trip,state.notification().id()));
+        monitorStore().read(owner,trip,state.notification().id());
+        var read=monitorStore().find(owner,trip).notification().readAt();
+        assertNotNull(read);
+        assertTrue(monitorStore().inbox(owner,true,50).isEmpty());
+        assertEquals(1,monitorStore().inbox(owner,false,50).size());
+        monitorStore().read(owner,trip,state.notification().id());
+        assertEquals(read,monitorStore().find(owner,trip).notification().readAt());
+    }
+
+    @Test
+    void monitorDuringTripRefreshesAndDeduplicatesReadNotificationUntilRiskChanges() {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        jdbc.update("UPDATE trips SET status='ACTIVE', start_date=? WHERE id=?",date.minusDays(1),trip);
+        var weather=weatherMock(date);
+        var service=monitor(weather);
+        assertTrue(service.runOne());
+        var first=monitorStore().find(owner,trip).notification();
+        assertNotNull(first);
+        var duration=java.time.Duration.between(java.time.Instant.now(),monitorDue(trip)).toMinutes();
+        assertTrue(duration>=358 && duration<=360);
+        monitorStore().read(owner,trip,first.id());
+        forceMonitorDue(trip);
+        assertTrue(service.runOne());
+        var same=monitorStore().find(owner,trip).notification();
+        assertEquals(first.id(),same.id());
+        assertNotNull(same.readAt());
+
+        var windy=rainyForecast(date);
+        var hours=windy.hours().stream().map(h->new ru.shturmanai.integration.weather.WeatherForecast.HourForecast(
+                h.time(),h.temperature(),java.math.BigDecimal.ZERO,0,java.math.BigDecimal.valueOf(50),0)).toList();
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new ru.shturmanai.integration.weather.WeatherForecast("Open-Meteo",date,date.plusDays(1),List.of(),"Europe/Moscow",hours));
+        forceMonitorDue(trip);
+        assertTrue(service.runOne());
+        var changed=monitorStore().find(owner,trip).notification();
+        assertNotEquals(first.id(),changed.id());
+        assertNull(changed.readAt());
+        assertEquals(List.of("WIND"),changed.risks().getFirst().reasons());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->monitorStore().read(owner,trip,first.id()));
+
+        var dry=hours.stream().map(h->new ru.shturmanai.integration.weather.WeatherForecast.HourForecast(
+                h.time(),h.temperature(),h.precipitation(),h.precipitationProb(),java.math.BigDecimal.TEN,0)).toList();
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new ru.shturmanai.integration.weather.WeatherForecast("Open-Meteo",date,date.plusDays(1),List.of(),"Europe/Moscow",dry));
+        forceMonitorDue(trip);
+        assertTrue(service.runOne());
+        assertNull(monitorStore().find(owner,trip).notification());
+        assertEquals(4,counter(owner,"WEATHER_MONITOR"));
+    }
+
+    @Test
+    void monitorUnavailableForecastPreservesPreviousWarningButMarksItStale() {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        var weather=weatherMock(date);
+        var service=monitor(weather);
+        assertTrue(service.runOne());
+        var first=monitorStore().find(owner,trip).notification();
+        assertNotNull(first);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(null);
+        forceMonitorDue(trip);
+        assertTrue(service.runOne());
+        var state=monitorStore().find(owner,trip);
+        assertEquals("UNAVAILABLE",state.state());
+        assertEquals(first.id(),state.notification().id());
+        assertTrue(state.notification().stale());
+        assertEquals(0,counter(owner,"WEATHER_ADVICE"));
+    }
+
+    @Test
+    void monitorSkipsFarFutureEndedDraftAndDisabledAccounts() {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        var weather=weatherMock(date);
+        var service=monitor(weather);
+        jdbc.update("UPDATE trips SET arrival_time=TIME '00:00',start_date=?,end_date=? WHERE id=?",
+                date.plusDays(3),date.plusDays(4),trip);
+        assertFalse(service.runOne());
+        jdbc.update("UPDATE trips SET start_date=?,end_date=? WHERE id=?",date.minusDays(3),date.minusDays(2),trip);
+        assertFalse(service.runOne());
+        jdbc.update("UPDATE trips SET start_date=?,end_date=?,status='DRAFT' WHERE id=?",date,date.plusDays(1),trip);
+        assertFalse(service.runOne());
+        jdbc.update("UPDATE trips SET status='READY' WHERE id=?",trip);
+        jdbc.update("UPDATE users SET email_verified_at=NULL WHERE id=?",owner);
+        assertFalse(service.runOne());
+        jdbc.update("UPDATE users SET email_verified_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=?",owner);
+        monitorSetting("enabled","false");
+        assertFalse(service.runOne());
+        monitorSetting("enabled","true");
+        budgetSetting("operation.weather.approved","false");
+        assertFalse(service.runOne());
+        org.mockito.Mockito.verifyNoInteractions(weather);
+        assertEquals(0,counter(owner,"WEATHER_MONITOR"));
+    }
+
+    @Test
+    void parallelMonitorsAndManualPreviewShareDurableClaimAndForecast() throws Exception {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var started=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(i->{
+                    assertEquals(owner,ProviderCallContext.capture().userId());
+                    started.countDown();
+                    if (!release.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+                    return rainyForecast(date);
+                });
+        var service=monitor(weather);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        org.mockito.Mockito.when(catalog.search(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(indoorWeatherAlternative(date)));
+        var manual=weatherRebuild(weather,catalog);
+        var request=new ru.shturmanai.dto.request.WeatherRebuildRequest(routeVersion(trip));
+        try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
+            var a=executor.submit(service::runOne);
+            try {
+                assertTrue(started.await(10,TimeUnit.SECONDS));
+                assertFalse(service.runOne());
+                assertThrows(ru.shturmanai.exception.ConflictException.class,()->manual.preview(owner,trip,request,key()));
+                assertEquals(0,counter(owner,"WEATHER_ADVICE"));
+                org.mockito.Mockito.verifyNoInteractions(catalog);
+            } finally { release.countDown(); }
+            assertTrue(a.get(10,TimeUnit.SECONDS));
+        }
+        var preview=manual.preview(owner,trip,request,key());
+        assertTrue(preview.forecastAvailable());
+        assertEquals(1,preview.alternatives().size());
+        assertEquals(1,counter(owner,"WEATHER_MONITOR"));
+        assertEquals(1,counter(owner,"WEATHER_ADVICE"));
+        org.mockito.Mockito.verify(weather,org.mockito.Mockito.times(1)).getLocalForecast(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void monitorReusesManualSnapshotWithoutSecondHttpOrAutomaticQuota() {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        var weather=weatherMock(date);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        org.mockito.Mockito.when(catalog.search(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(indoorWeatherAlternative(date)));
+        var manual=weatherRebuild(weather,catalog);
+        var preview=manual.preview(owner,trip,new ru.shturmanai.dto.request.WeatherRebuildRequest(routeVersion(trip)),key());
+        assertTrue(preview.forecastAvailable());
+        var service=monitor(weather);
+        assertTrue(service.runOne());
+        assertNotNull(monitorStore().find(owner,trip).notification());
+        assertEquals(0,counter(owner,"WEATHER_MONITOR"));
+        assertEquals(1,counter(owner,"WEATHER_ADVICE"));
+        org.mockito.Mockito.verify(weather,org.mockito.Mockito.times(1)).getLocalForecast(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void monitorDiscardsResultWhenRouteVersionChangesDuringExternalRequest() {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        long version=routeVersion(trip);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(i->{jdbc.update("UPDATE trips SET version=version+1 WHERE id=?",trip);return rainyForecast(date);});
+        var service=monitor(weather);
+        assertTrue(service.runOne());
+        assertEquals(version+1,routeVersion(trip));
+        assertEquals("STALE",monitorStore().find(owner,trip).state());
+        assertNull(monitorStore().find(owner,trip).notification());
+        assertNull(jdbc.queryForObject("SELECT forecast_payload FROM weather_monitors WHERE trip_id=?",String.class,trip));
+        assertFalse(service.runOne());
+        assertEquals(1,counter(owner,"WEATHER_MONITOR"));
+    }
+
+    @Test
+    void monitorRecoversAbandonedClaimOnlyAtDueTimeAndDoesNotUseStaleAlert() {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        jdbc.update("""
+                INSERT INTO weather_monitors(trip_id,claim_id,claim_version,state,last_attempt_at,lease_until,next_check_at)
+                VALUES (?,?,?,'RUNNING',NOW()-interval '20 minutes',NOW()-interval '10 minutes',NOW()+interval '5 hours')
+                """,trip,UUID.randomUUID(),routeVersion(trip));
+        var weather=weatherMock(date);
+        var service=monitor(weather);
+        assertFalse(service.runOne());
+        assertEquals("FAILED",monitorStore().find(owner,trip).state());
+        forceMonitorDue(trip);
+        assertTrue(service.runOne());
+        assertEquals("READY",monitorStore().find(owner,trip).state());
+        assertEquals(1,counter(owner,"WEATHER_MONITOR"));
+        org.mockito.Mockito.verify(weather).getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void monitorProviderGateAndDailyCapPreventPhysicalRetriesAndDoNotSpendUserAdviceQuota() {
+        long owner=user(),trip=trip(owner),second=trip(owner);
+        var date=weatherTrip(owner,trip);
+        weatherTrip(owner,second);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var physical=new AtomicInteger();
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(i->gate().execute(ProviderOperation.WEATHER_FORECAST,()->{
+                    physical.incrementAndGet();
+                    return rainyForecast(date);
+                }));
+        var service=monitor(weather);
+        monitorSetting("user-checks-per-day","1");
+        budgetSetting("operation.weather.day.requests","1");
+        // Существующий физический запрос уже занял единственное место бюджета.
+        new ProviderCallContext(owner,null).call(()->gate().execute(ProviderOperation.WEATHER_FORECAST,()->"ok"));
+        assertFalse(service.runOne()); // бюджет отказал до supplier
+        assertEquals(0,physical.get());
+        assertEquals(1,callCount());
+        assertFalse(service.runOne()); // другая поездка не получит вторую принятую фоновую попытку
+        assertEquals(1,counter(owner,"WEATHER_MONITOR"));
+        assertEquals(0,counter(owner,"WEATHER_ADVICE"));
+        assertEquals("FAILED",jdbc.queryForObject("SELECT state FROM weather_monitors WHERE trip_id=?",String.class,trip));
+        assertEquals("LIMIT",jdbc.queryForObject("SELECT state FROM weather_monitors WHERE trip_id=?",String.class,second));
+        assertFalse(service.runOne());
     }
 
     @Test
