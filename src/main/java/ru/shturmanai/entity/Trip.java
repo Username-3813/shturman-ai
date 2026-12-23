@@ -18,6 +18,7 @@ import jakarta.persistence.Version;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import ru.shturmanai.ai.Pace;
 
@@ -55,6 +56,24 @@ public class Trip {
 
     @Column(name = "end_date", nullable = false)
     private LocalDate endDate;
+
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
+    @Column(name = "arrival_time")
+    private LocalTime arrivalTime;
+
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
+    @Column(name = "departure_time")
+    private LocalTime departureTime;
+
+    @Column(name = "max_daily_walking_km", nullable = false)
+    private int maxDailyWalkingKm = 10;
+    public int getMaxDailyWalkingKm() { return maxDailyWalkingKm; }
+    public void setMaxDailyWalkingKm(int value) { maxDailyWalkingKm = value; }
+
+    public LocalTime getArrivalTime() { return arrivalTime; }
+    public void setArrivalTime(LocalTime value) { this.arrivalTime = value; }
+    public LocalTime getDepartureTime() { return departureTime; }
+    public void setDepartureTime(LocalTime value) { this.departureTime = value; }
 
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal budget;

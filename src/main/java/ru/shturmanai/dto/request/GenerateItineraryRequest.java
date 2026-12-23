@@ -16,8 +16,20 @@ public record GenerateItineraryRequest(
         Long expectedRouteVersion,
 
         @Valid
-        PreferencesRequest preferences
+        PreferencesRequest preferences,
+        @Valid @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) PlanningRequest planning
 ) {
+
+    public GenerateItineraryRequest(Boolean regenerate, Long expectedRouteVersion, PreferencesRequest preferences) {
+        this(regenerate, expectedRouteVersion, preferences, null);
+    }
+
+    /** Если planning передано, null часов снимает соответствующее ограничение. */
+    public record PlanningRequest(java.time.LocalTime arrivalTime, java.time.LocalTime departureTime,
+            @jakarta.validation.constraints.Size(max = 72)
+            java.util.List<@jakarta.validation.constraints.NotBlank
+                @jakarta.validation.constraints.Pattern(regexp = "[A-Za-z0-9_:@.-]{1,128}") String> requiredPlaceIds,
+            Boolean allowRevisit) {}
 
     @Schema(description = "Пожелания к маршруту")
     public record PreferencesRequest(

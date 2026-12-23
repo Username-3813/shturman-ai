@@ -48,10 +48,10 @@ public class RoutePointService {
      */
     @Transactional
     public PointResponse updateTransport(Long userId, Long tripId, Long pointId, UpdateTransportRequest request) {
-        tripService.getOwnedEditable(userId, tripId);
         if (request == null || (request.mode() == null)) {
             return clearTransport(userId, tripId, pointId);
         }
+        var trip = tripService.lockOwnedEditable(userId, tripId);
         if (request.minutes() == null) {
             throw new BadRequestException("Укажи время в пути в минутах");
         }
@@ -75,6 +75,7 @@ public class RoutePointService {
         point.setTransportCostSource(cost == null ? null : ru.shturmanai.entity.CostSource.MANUAL);
         point.setTransportNote(normalizeNote(request.note()));
         RoutePoint saved = routePointRepository.saveAndFlush(point);
+        trip.touchRoute();
         budgetRecalculator.recalculate(tripId, false);
         return PointResponse.from(saved);
     }
@@ -82,7 +83,7 @@ public class RoutePointService {
     /** Убирает участок дороги у точки (например, если две точки пешком идут как одна прогулка). */
     @Transactional
     public PointResponse clearTransport(Long userId, Long tripId, Long pointId) {
-        tripService.getOwnedEditable(userId, tripId);
+        var trip = tripService.lockOwnedEditable(userId, tripId);
         RoutePoint point = loadPoint(pointId, tripId);
         point.setTransportMode(null);
         point.setTransportMinutes(null);
@@ -90,6 +91,7 @@ public class RoutePointService {
         point.setTransportCostSource(null);
         point.setTransportNote(null);
         RoutePoint saved = routePointRepository.saveAndFlush(point);
+        trip.touchRoute();
         budgetRecalculator.recalculate(tripId, false);
         return PointResponse.from(saved);
     }
@@ -99,6 +101,7 @@ public class RoutePointService {
                 .orElseThrow(() -> new NotFoundException("Точка не найдена"));
         dayPlanRepository.findByIdAndTripId(point.getDayPlanId(), tripId)
                 .orElseThrow(() -> new NotFoundException("Точка не найдена"));
+        if (point.isVisited()) throw new BadRequestException("Посещённую точку нельзя изменить");
         if (point.getOrderIndex() <= 1 && point.getTransportMode() == null) {
             // первая точка дня без участка дороги — править нечего
             throw new BadRequestException("У первой точки дня нет дороги от предыдущей");

@@ -31,7 +31,10 @@ public record PointResponse(
         Instant updatedAt,
         @Schema(description = "Версия для оптимистичной блокировки") Long version,
         @Schema(description = "ID объекта 2ГИС, null если источник не подтверждён сервером") String dgisId,
-        @Schema(description = "Время принятия снимка каталога сервером (UTC)") Instant catalogVerifiedAt
+        @Schema(description = "Время принятия снимка каталога сервером (UTC)") Instant catalogVerifiedAt,
+        boolean requiredPlace,
+        boolean visited,
+        @Schema(description = "Интервал посещения сверялся с расписанием 2ГИС в момент планирования") boolean openingHoursChecked
 ) {
     public static PointResponse from(RoutePoint point) {
         return new PointResponse(
@@ -54,7 +57,8 @@ public record PointResponse(
                 point.getCreatedAt().toInstant(ZoneOffset.UTC),
                 point.getUpdatedAt().toInstant(ZoneOffset.UTC),
                 point.getVersion(), point.getDgisId(),
-                point.getCatalogVerifiedAt() == null ? null : point.getCatalogVerifiedAt().toInstant(ZoneOffset.UTC));
+                point.getCatalogVerifiedAt() == null ? null : point.getCatalogVerifiedAt().toInstant(ZoneOffset.UTC),
+                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked());
     }
 
     @Schema(description = "Переезд от предыдущей точки маршрута")

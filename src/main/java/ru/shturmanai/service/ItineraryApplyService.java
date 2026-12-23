@@ -139,7 +139,35 @@ public class ItineraryApplyService {
             }
         }
         if (seen.isEmpty()) throw new AiResponseException("NO_SCHEDULABLE_PLACES");
+        if (!seen.containsAll(request.constraints().requiredIds()))
+            throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED");
+        var oldPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(trip.getId());
+        if (oldPoints.stream().anyMatch(RoutePoint::isVisited)
+                || oldPoints.stream().anyMatch(p -> p.isRequiredPlace() && !seen.contains(p.getDgisId())))
+            throw new RouteChangedException("ROUTE_CHANGED: посещённые или обязательные точки должны сохраниться");
+        if (!request.constraints().allowRevisit()) {
+            var visited = routePointRepository.findVisitedIds(trip.getOwnerId(), seen);
+            if (visited.stream().anyMatch(id -> !request.constraints().requiredIds().contains(id)))
+                throw new RouteChangedException("ROUTE_CHANGED: место уже отмечено посещённым");
+        }
 
+        // Обязательное место сохраняет признак даже при переносе на другой день.
+        // Ранее подтверждённая ручная стоимость посещения не теряется.
+        Map<String, RoutePoint> protectedPoints = new java.util.HashMap<>();
+        for (RoutePoint old : oldPoints) if (old.isRequiredPlace()) protectedPoints.put(old.getDgisId(), old);
+        trip.setArrivalTime(request.constraints().arrivalTime());
+        trip.setDepartureTime(request.constraints().departureTime());
+        if (request.preferences() != null) {
+            var prefs = request.preferences();
+            trip.setPace(prefs.normalizedPace());
+            if (prefs.maxDailyWalkingKm() >= 1 && prefs.maxDailyWalkingKm() <= 50)
+                trip.setMaxDailyWalkingKm(prefs.maxDailyWalkingKm());
+            if (prefs.normalizedPace() == ru.shturmanai.ai.Pace.INDIVIDUAL && prefs.pacePolicy() != null) {
+                var policy = prefs.pacePolicy();
+                trip.setPaceSettings(new ru.shturmanai.ai.PacePolicy.IndividualSettings(policy.maxPointsPerDay(),
+                        policy.bufferMinutes(), policy.maxTransferMinutes()).toJson(jsonMapper));
+            }
+        }
         dayPlanRepository.deleteAllForTrip(trip.getId());
         dayWeatherRepository.deleteAllForTrip(trip.getId());
         saveWeatherSnapshot(trip.getId(), request.weather());
@@ -173,6 +201,14 @@ public class ItineraryApplyService {
                 point.setEndTime(validPoint.end());
                 point.setDurationMinutes(validPoint.durationMinutes());
                 point.setCostEstimate(null);
+                point.setRequiredPlace(request.constraints().requiredIds().contains(catalog.externalId()));
+                point.setOpeningHoursChecked(
+                        ru.shturmanai.integration.catalog.CatalogOpeningHours.known(catalog.openingHours(), validDay.date()));
+                RoutePoint old = protectedPoints.get(catalog.externalId());
+                if (old != null && old.getCostSource() == ru.shturmanai.entity.CostSource.MANUAL) {
+                    point.setCostEstimate(old.getCostEstimate());
+                    point.setCostSource(old.getCostSource());
+                }
                 if (validPoint.transportFromPrevious() != null) {
                     point.setTransportMode(validPoint.transportFromPrevious().mode());
                     point.setTransportMinutes(validPoint.transportFromPrevious().minutes());

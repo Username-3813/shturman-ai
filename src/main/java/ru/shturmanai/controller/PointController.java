@@ -25,8 +25,30 @@ public class PointController {
 
     private final RoutePointService routePointService;
 
-    public PointController(RoutePointService routePointService) {
+    private final ru.shturmanai.service.CatalogPointService catalogPoints;
+    private final ru.shturmanai.service.CatalogPointWriter catalogWriter;
+
+    public PointController(RoutePointService routePointService, ru.shturmanai.service.CatalogPointService catalogPoints,
+                           ru.shturmanai.service.CatalogPointWriter catalogWriter) {
         this.routePointService = routePointService;
+        this.catalogPoints = catalogPoints;
+        this.catalogWriter = catalogWriter;
+    }
+
+    @PatchMapping("/trips/{tripId}/points/{pointId}/flags")
+    @Operation(summary = "Отметить обязательное или посещённое подтверждённое место")
+    public PointResponse updateFlags(@AuthenticationPrincipal AuthUser user,
+            @PathVariable Long tripId, @PathVariable Long pointId,
+            @Valid @RequestBody ru.shturmanai.dto.request.UpdatePointFlagsRequest request) {
+        return catalogWriter.updateFlags(user.id(), tripId, pointId, request);
+    }
+
+    @PatchMapping("/trips/{tripId}/points/{pointId}/place")
+    @Operation(summary = "Заменить одну точку объектом из 2ГИС без перестроения дня")
+    public PointResponse replacePlace(@AuthenticationPrincipal AuthUser user,
+            @PathVariable Long tripId, @PathVariable Long pointId,
+            @Valid @RequestBody ru.shturmanai.dto.request.ReplacePointRequest request) {
+        return catalogPoints.replace(user.id(), tripId, pointId, request);
     }
 
     @PatchMapping("/trips/{tripId}/points/{pointId}/transport")

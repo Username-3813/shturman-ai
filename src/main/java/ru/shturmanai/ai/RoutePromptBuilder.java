@@ -51,6 +51,9 @@ public class RoutePromptBuilder {
                 if (day.precipitationProb() != null) item.put("precipitationProb", day.precipitationProb());
             }
         }
+        root.set("requiredPlaceIds", JSON.valueToTree(request.constraints().requiredIds()));
+        if (request.constraints().arrivalTime() != null) root.put("arrivalTime", request.constraints().arrivalTime().toString());
+        if (request.constraints().departureTime() != null) root.put("departureTime", request.constraints().departureTime().toString());
         var entries = root.putArray("candidates");
         for (CatalogPlace candidate : CatalogCandidates.index(candidates).values()) {
             var entry = entries.addObject();

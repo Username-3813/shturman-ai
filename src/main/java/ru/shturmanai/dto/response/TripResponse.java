@@ -33,7 +33,10 @@ public record TripResponse(
         @Schema(description = "Роль текущего пользователя: OWNER, PARTICIPANT или null для постороннего") String myRole,
         @Schema(description = "Создана, UTC") Instant createdAt,
         @Schema(description = "Обновлена, UTC") Instant updatedAt,
-        @Schema(description = "Версия для оптимистичной блокировки") Long version
+        @Schema(description = "Версия для оптимистичной блокировки") Long version,
+        java.time.LocalTime arrivalTime,
+        java.time.LocalTime departureTime,
+        int maxDailyWalkingKm
 ) {
     public static TripResponse from(Trip trip) {
         return from(trip, null);
@@ -63,6 +66,6 @@ public record TripResponse(
                 myRole == null ? null : myRole.name(),
                 trip.getCreatedAt().toInstant(ZoneOffset.UTC),
                 trip.getUpdatedAt().toInstant(ZoneOffset.UTC),
-                trip.getVersion());
+                trip.getVersion(), trip.getArrivalTime(), trip.getDepartureTime(), trip.getMaxDailyWalkingKm());
     }
 }

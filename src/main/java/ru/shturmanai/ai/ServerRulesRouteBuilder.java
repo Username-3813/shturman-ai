@@ -2,6 +2,7 @@ package ru.shturmanai.ai;
 
 import org.springframework.stereotype.Component;
 import ru.shturmanai.integration.catalog.CatalogPlace;
+import ru.shturmanai.integration.catalog.CatalogOpeningHours;
 import ru.shturmanai.entity.SelectionMode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -74,17 +75,26 @@ public class ServerRulesRouteBuilder {
         List<ScoredPlace> pool = new ArrayList<>(rank(
                 List.copyOf(CatalogCandidates.index(candidates).values()), request));
 
+        var required = new java.util.HashSet<>(request.constraints().requiredIds());
+        var available = pool.stream().map(p -> p.place().externalId()).collect(java.util.stream.Collectors.toSet());
+        if (!available.containsAll(required)) throw new AiResponseException("REQUIRED_PLACE_NOT_FOUND: обязательное место недоступно");
         StringBuilder daysJson = new StringBuilder();
         List<String> warnings = new ArrayList<>();
         if (mode == SelectionMode.SERVER_RULES)
             warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети");
         warnings.add("COST_UNKNOWN: цены посещений и переездов не подтверждены");
-        warnings.add("TIME_ESTIMATED: длительность и время переездов оценены, часы работы и транспортные маршруты не проверены");
+        warnings.add("TIME_ESTIMATED: длительность и время переездов оценены, точные транспортные маршруты не проверены");
 
         for (int dayIndex = 0; dayIndex < days; dayIndex++) {
             LocalDate date = request.startDate().plusDays(dayIndex);
-            int target = Math.min(policy.maxPointsPerDay(), (int) Math.ceil((double) pool.size() / (days - dayIndex)));
-            List<PlannedPoint> planned = planDay(pool, policy, request, target);
+            int target = Math.min(policy.maxPointsPerDay(), Math.max(required.size(),
+                    (int) Math.ceil((double) pool.size() / (days - dayIndex))));
+            List<PlannedPoint> planned = planDay(pool, policy, request, target, date, required);
+            for (PlannedPoint point : planned) {
+                required.remove(point.place().externalId());
+                if (!CatalogOpeningHours.known(point.place().openingHours(), date))
+                    warnings.add("OPENING_HOURS_UNKNOWN: " + date + ", " + point.place().externalId());
+            }
             if (planned.size() < minimumPoints(request)) {
                 warnings.add("FEW_PLACES: в дне " + date + " меньше " + minimumPoints(request)
                         + " мест (" + planned.size() + ")");
@@ -94,6 +104,7 @@ public class ServerRulesRouteBuilder {
             appendDay(daysJson, date, planned, mode);
         }
 
+        if (!required.isEmpty()) throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED: обязательные места не помещаются в маршрут");
         return "{\"days\":[" + daysJson + "],\"warnings\":"
                 + toJsonArray(warnings) + "}";
     }
@@ -193,10 +204,10 @@ public class ServerRulesRouteBuilder {
 
     /** Время считаем в минутах от полуночи: переход через полночь невозможен. */
     private List<PlannedPoint> planDay(List<ScoredPlace> pool, PacePolicy policy,
-                                       RouteGenerationRequest request, int target) {
+                                       RouteGenerationRequest request, int target, LocalDate date, java.util.Set<String> required) {
         List<PlannedPoint> result = new ArrayList<>();
-        int cursor = DAY_START.toSecondOfDay() / 60;
-        int dayEnd = DAY_END.toSecondOfDay() / 60;
+        int cursor = request.constraints().start(date, request.startDate());
+        int dayEnd = request.constraints().end(date, request.endDate());
         BigDecimal prevLat = request.latitude();
         BigDecimal prevLon = request.longitude();
         double walkingKm = 0;
@@ -210,7 +221,10 @@ public class ServerRulesRouteBuilder {
             int chosenEnd = 0;
             double chosenWalkKm = 0;
             int feasible = 0;
-            for (ScoredPlace candidate : pool) {
+            // Приоритет обязательным местам; обычные кандидаты не занимают их слоты.
+            var ordered = new ArrayList<>(pool);
+            ordered.sort(Comparator.comparing(p -> !required.contains(p.place().externalId())));
+            for (ScoredPlace candidate : ordered) {
                 double distance = haversineKm(prevLat, prevLon, candidate.place().latitude(), candidate.place().longitude());
                 TransportEstimate transport = preferredTransport(distance, prefs);
                 if (transport.minutes() > policy.maxTransferMinutes()) continue;
@@ -218,10 +232,15 @@ public class ServerRulesRouteBuilder {
                 if (prefs != null && prefs.maxDailyWalkingKm() > 0
                         && walkingKm + walkKm > prefs.maxDailyWalkingKm()) continue;
                 int start = cursor + transport.minutes() + (result.isEmpty() ? 0 : policy.bufferMinutes());
-                int end = start + durationOf(candidate.place());
-                if (end > dayEnd) continue;
+                int duration = durationOf(candidate.place());
+                start = CatalogOpeningHours.earliest(candidate.place().openingHours(), date, start, duration, dayEnd);
+                if (start < 0) continue;
+                int end = start + duration;
                 // Ближайший из первых 12 допустимых по весу; недопустимые остаются на другой день.
-                if (distance < chosenDistance) {
+                boolean mandatory = required.contains(candidate.place().externalId());
+                boolean chosenMandatory = chosen != null && required.contains(chosen.place().externalId());
+                if (chosen == null || (mandatory && !chosenMandatory)
+                        || (mandatory == chosenMandatory && distance < chosenDistance)) {
                     chosen = candidate;
                     chosenTransport = transport;
                     chosenDistance = distance;
@@ -243,7 +262,7 @@ public class ServerRulesRouteBuilder {
         return result;
     }
 
-    private TransportEstimate preferredTransport(double km, RoutePreferences prefs) {
+    public TransportEstimate preferredTransport(double km, RoutePreferences prefs) {
         int walk = Math.max(1, (int) Math.ceil(60 * km * DETOUR_COEFF / WALK_SPEED_KMH));
         int city = Math.max(1, (int) Math.ceil(60 * km * DETOUR_COEFF / CITY_SPEED_KMH));
         String preference = prefs == null || prefs.transportPreference() == null ? "COMBINED" : prefs.transportPreference();
@@ -272,7 +291,7 @@ public class ServerRulesRouteBuilder {
     }
 
     /** Тип точки по рубрикам (контракт ИИ: ATTRACTION, EVENT, FOOD, WALK, SHOPPING, CUSTOM). */
-    private String typeOf(CatalogPlace place) {
+    public String typeOf(CatalogPlace place) {
         String haystack = normalize(String.join(" ", place.rubrics()) + " " + normalize(place.name()));
         if (haystack.contains("кафе") || haystack.contains("ресторан") || haystack.contains("кофе")) return "FOOD";
         if (haystack.contains("парк") || haystack.contains("набережн") || haystack.contains("сквер")) return "WALK";

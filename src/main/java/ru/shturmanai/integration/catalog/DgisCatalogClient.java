@@ -42,7 +42,7 @@ public class DgisCatalogClient {
     private static final Logger log = LoggerFactory.getLogger(DgisCatalogClient.class);
     private static final String BASE_URL = "https://catalog.api.2gis.com";
     private static final String FIELDS = "items.point,items.address_name,items.full_name,items.rating,"
-            + "items.reviews_count,items.rubrics,items.photos";
+            + "items.reviews_count,items.rubrics,items.photos,items.schedule,items.schedule_special";
 
     private final RestClient restClient;
     private final ProviderCallGate callGate;
@@ -90,6 +90,25 @@ public class DgisCatalogClient {
         List<CatalogPlace> result = parse(body);
         searchCache.put(key, result);
         return result;
+    }
+
+    /** Точный ID, один запрос через тот же лимитер и журнал расходов. */
+    public java.util.Optional<CatalogPlace> byId(String id) {
+        if (id == null || !id.matches("[A-Za-z0-9_:@.-]{1,128}"))
+            throw new ru.shturmanai.exception.BadRequestException("Некорректный ID объекта 2ГИС");
+        try {
+            String body = callGate.execute(ProviderOperation.DGIS_PLACES, () -> restClient.get()
+                    .uri(uri -> uri.path("/3.0/items/byid").queryParam("id", id)
+                            .queryParam("fields", FIELDS).queryParam("locale", "ru_RU")
+                            .queryParam("key", apiKey).build())
+                    .retrieve().body(String.class));
+            return parse(body).stream().filter(p -> id.equals(p.externalId())).findFirst();
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) return java.util.Optional.empty();
+            throw new ExternalServiceException("Поиск объекта 2ГИС временно недоступен");
+        } catch (RestClientException e) {
+            throw new ExternalServiceException("Поиск объекта 2ГИС временно недоступен");
+        }
     }
 
     /**
@@ -204,7 +223,8 @@ public class DgisCatalogClient {
                 lat, lon, rating, reviews,
                 List.copyOf(rubrics),
                 extractPhotos(item.path("photos")),
-                item.path("type").asString(null));
+                item.path("type").asString(null),
+                CatalogOpeningHours.parse(item.path("schedule"), item.path("schedule_special")));
     }
 
     /** Толерантно: объект {"lat":..., "lon":...} или массив [долгота, широта]. */

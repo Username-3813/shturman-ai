@@ -2,6 +2,7 @@ package ru.shturmanai.ai;
 
 import ru.shturmanai.entity.PointType;
 import ru.shturmanai.integration.catalog.CatalogPlace;
+import ru.shturmanai.integration.catalog.CatalogOpeningHours;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.beans.factory.annotation.Value;
@@ -162,8 +163,14 @@ public class AiRouteValidator {
                         || !Objects.equals(point.latitude(), candidate.latitude())
                         || !Objects.equals(point.longitude(), candidate.longitude())
                         || point.start() == null || point.end() == null
-                        || point.start().isBefore(ServerRulesRouteBuilder.DAY_START)
-                        || point.end().isAfter(ServerRulesRouteBuilder.DAY_END)) throw invalidCatalog();
+                        || point.start().toSecondOfDay() < request.constraints().start(date, request.startDate()) * 60
+                        || point.end().toSecondOfDay() > request.constraints().end(date, request.endDate()) * 60) throw invalidCatalog();
+                int startMinute = point.start().toSecondOfDay() / 60;
+                int endMinute = point.end().toSecondOfDay() / 60;
+                if (point.start().getSecond() != 0 || point.start().getNano() != 0
+                        || point.end().getSecond() != 0 || point.end().getNano() != 0
+                        || CatalogOpeningHours.earliest(candidate.openingHours(), date, startMinute,
+                                endMinute - startMinute, endMinute) != startMinute) throw invalidCatalog();
                 if (previous == null) {
                     if (dto.transportFromPrevious() != null) throw invalidCatalog();
                 } else {
@@ -179,6 +186,8 @@ public class AiRouteValidator {
                 problems.add("FEW_PLACES: " + date + ", мест: " + points.size());
             days.add(new ValidDay(date, truncate(blankToNull(day.title()), 255), blankToNull(day.summary()), List.copyOf(points)));
         }
+        if (!used.containsAll(request.constraints().requiredIds()))
+            throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED: обязательное место отсутствует в плане");
         if (used.isEmpty()) throw new AiResponseException("NO_SCHEDULABLE_PLACES: нет мест, подходящих по темпу и времени");
         return new ValidatedRoute(List.copyOf(days), List.copyOf(warnings), List.copyOf(problems));
     }

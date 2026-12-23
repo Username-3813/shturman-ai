@@ -62,9 +62,25 @@ public class RoutePoint {
     public LocalDateTime getCatalogVerifiedAt() { return catalogVerifiedAt; }
     public void setCatalogVerifiedAt(LocalDateTime value) { this.catalogVerifiedAt = value; }
 
+    @Column(name = "required_place", nullable = false)
+    private boolean requiredPlace;
+    @Column(name = "visited", nullable = false)
+    private boolean visited;
+    @Column(name = "opening_hours_checked", nullable = false)
+    private boolean openingHoursChecked;
+
+    public boolean isRequiredPlace() { return requiredPlace; }
+    public void setRequiredPlace(boolean value) { requiredPlace = value; }
+    public boolean isVisited() { return visited; }
+    public void setVisited(boolean value) { visited = value; }
+    public boolean isOpeningHoursChecked() { return openingHoursChecked; }
+    public void setOpeningHoursChecked(boolean value) { openingHoursChecked = value; }
+
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "start_time")
     private LocalTime startTime;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_TIME)
     @Column(name = "end_time")
     private LocalTime endTime;
 

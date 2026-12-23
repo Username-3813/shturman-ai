@@ -280,7 +280,7 @@ public class ChatStore {
             return Optional.empty();
         }
         RoutePoint point = routePointRepository.findById(change.pointId()).orElse(null);
-        if (point == null) {
+        if (point == null || point.isVisited()) {
             return Optional.empty();
         }
         DayPlan day = dayPlanRepository.findByIdAndTripId(point.getDayPlanId(), tripId).orElse(null);

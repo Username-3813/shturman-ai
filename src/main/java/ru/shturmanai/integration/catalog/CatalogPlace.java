@@ -27,5 +27,11 @@ public record CatalogPlace(
         Integer reviewsCount,
         List<String> rubrics,
         List<String> photos,
-        String type) {
+        String type,
+        CatalogOpeningHours openingHours) {
+    public CatalogPlace(String externalId, String name, String address, BigDecimal latitude,
+                        BigDecimal longitude, BigDecimal rating, Integer reviewsCount,
+                        List<String> rubrics, List<String> photos, String type) {
+        this(externalId, name, address, latitude, longitude, rating, reviewsCount, rubrics, photos, type, null);
+    }
 }

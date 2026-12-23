@@ -37,7 +37,7 @@ public final class CatalogCandidates {
                 place.latitude().setScale(6, RoundingMode.HALF_UP),
                 place.longitude().setScale(6, RoundingMode.HALF_UP), rating,
                 place.reviewsCount() == null ? null : Math.max(0, place.reviewsCount()),
-                rubrics, List.of(), place.type());
+                rubrics, List.of(), place.type(), place.openingHours());
     }
 
     private static boolean coordinate(BigDecimal value, int max) {

@@ -24,7 +24,7 @@ class AiJobVersionTest {
     private final TripRepository trips = mock(TripRepository.class);
     private final AiGenerationJobRepository jobs = mock(AiGenerationJobRepository.class);
     private final QuotaService quotas = mock(QuotaService.class);
-    private final AiJobService service = new AiJobService(jobs, trips, mock(DayPlanRepository.class),
+    private final AiJobService service = new AiJobService(jobs, trips, mock(DayPlanRepository.class), mock(ru.shturmanai.repository.RoutePointRepository.class),
             mock(TripService.class), mock(QueueGuard.class), quotas, JsonMapper.builder().build(), 300, 600);
 
     private Trip loadTrip(TripStatus status) {

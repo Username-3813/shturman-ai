@@ -1,6 +1,9 @@
 package ru.shturmanai.service;
 
 import ru.shturmanai.ai.Pace;
+import ru.shturmanai.ai.PlanningConstraints;
+import ru.shturmanai.ai.CatalogCandidates;
+import ru.shturmanai.repository.RoutePointRepository;
 import ru.shturmanai.ai.PacePolicy;
 import ru.shturmanai.ai.RouteGenerationRequest;
 import ru.shturmanai.ai.RoutePreferences;
@@ -38,6 +41,7 @@ public class AiJobService {
     private final AiGenerationJobRepository jobRepository;
     private final TripRepository tripRepository;
     private final DayPlanRepository dayPlanRepository;
+    private final RoutePointRepository routePointRepository;
     private final TripService tripService;
     private final QueueGuard queueGuard;
     private final long queueTimeoutSeconds;
@@ -48,6 +52,7 @@ public class AiJobService {
     public AiJobService(AiGenerationJobRepository jobRepository,
                         TripRepository tripRepository,
                         DayPlanRepository dayPlanRepository,
+                        RoutePointRepository routePointRepository,
                         TripService tripService,
                         QueueGuard queueGuard,
                         QuotaService quotaService,
@@ -57,6 +62,7 @@ public class AiJobService {
         this.jobRepository = jobRepository;
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
+        this.routePointRepository = routePointRepository;
         this.tripService = tripService;
         this.queueGuard = queueGuard;
         this.queueTimeoutSeconds = Math.max(1, queueTimeoutSeconds);
@@ -90,13 +96,30 @@ public class AiJobService {
                             + ", актуальная " + trip.getVersion() + "). Обнови данные и подтверди снова");
         }
 
+        var existingPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(tripId);
+        if (regenerate && existingPoints.stream().anyMatch(ru.shturmanai.entity.RoutePoint::isVisited))
+            throw new ConflictException("Полное перестроение удалило бы посещённые точки. Требуется отдельное изменение маршрута");
+        var planning = request == null ? null : request.planning();
+        var arrival = planning == null ? trip.getArrivalTime() : planning.arrivalTime();
+        var departure = planning == null ? trip.getDepartureTime() : planning.departureTime();
+        if (trip.getStartDate().equals(trip.getEndDate()) && arrival != null && departure != null
+                && !arrival.isBefore(departure)) throw new BadRequestException("Время отъезда должно быть позже прибытия");
+        var required = new java.util.LinkedHashSet<String>();
+        for (var point : existingPoints) if (point.isRequiredPlace()) required.add(point.getDgisId());
+        if (planning != null && planning.requiredPlaceIds() != null) required.addAll(planning.requiredPlaceIds());
+        if (required.size() > CatalogCandidates.MAX_CANDIDATES || required.stream().anyMatch(
+                id -> id == null || !id.matches("[A-Za-z0-9_:@.-]{1,128}")))
+            throw new BadRequestException("Некорректный набор обязательных мест");
+        var constraints = new PlanningConstraints(arrival, departure, List.copyOf(required),
+                planning != null && Boolean.TRUE.equals(planning.allowRevisit()));
+
         // Этот endpoint заменяет весь маршрут, поэтому даже regenerate=true — FULL.
         // Частичное перестроение будет отдельной операцией со своим набором дней.
         java.time.LocalDate reservedDay = quotaService.reserveFullGeneration(userId);
 
         Pace pace = trip.getPace() == null ? Pace.MODERATE : trip.getPace();
         boolean withChildren = trip.getChildrenCount() > 0;
-        int maxWalkingKm = 10;
+        int maxWalkingKm = trip.getMaxDailyWalkingKm();
         String paceSettings = trip.getPaceSettings();
         if (request != null && request.preferences() != null) {
             GenerateItineraryRequest.PreferencesRequest prefs = request.preferences();
@@ -120,7 +143,7 @@ public class AiJobService {
                 trip.getCurrency(), trip.getInterests(),
                 new RoutePreferences(pace, withChildren, maxWalkingKm, trip.getTransportPreference(),
                         PacePolicy.of(pace, paceSettings, jsonMapper)),
-                regenerate, null);
+                regenerate, null, constraints);
 
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
@@ -138,6 +161,11 @@ public class AiJobService {
         }
         job.setExpectedRouteVersion(trip.getVersion());
         return jobRepository.saveAndFlush(job);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> visitedIds(Long ownerId, java.util.Collection<String> candidateIds) {
+        return candidateIds.isEmpty() ? List.of() : routePointRepository.findVisitedIds(ownerId, candidateIds);
     }
 
     @Transactional(readOnly = true)

@@ -49,16 +49,21 @@ class PlaceSearchServiceTest {
     @Mock private ru.shturmanai.service.SwitchService switchService;
 
     private PlaceSearchService service;
+    private CatalogPointWriter writer;
 
     private Trip trip;
 
     @BeforeEach
     void setUp() {
+        writer = new CatalogPointWriter(tripService, routePointRepository, dayPlanRepository,
+                new ru.shturmanai.ai.ServerRulesRouteBuilder(), budgetRecalculator,
+                tools.jackson.databind.json.JsonMapper.builder().build());
         service = new PlaceSearchService(tripService, dayPlanRepository, routePointRepository,
-                catalogClient, budgetRecalculator, quotaService, switchService, 10, 6);
+                catalogClient, writer, quotaService, switchService, 10, 6);
         trip = new Trip();
         trip.setId(1L);
         trip.setOwnerId(7L);
+        trip.setVersion(1L);
         trip.setTitle("Казань");
         trip.setCity("Казань");
         trip.setCityLatitude(new BigDecimal("55.796289"));
@@ -180,8 +185,10 @@ class PlaceSearchServiceTest {
         @DisplayName("добавляет точку: EXTERNAL, в конец дня, тип по рубрикам, бюджет пересчитывается")
         void addsPoint() {
             when(tripService.getOwnedEditable(7L, 1L)).thenReturn(trip);
+            when(tripService.lockOwnedEditable(7L, 1L)).thenReturn(trip);
             when(dayPlanRepository.findByIdAndTripId(10L, 1L)).thenReturn(Optional.of(day));
             when(routePointRepository.findMaxOrderIndex(10L)).thenReturn(2);
+            when(catalogClient.byId("100500")).thenReturn(Optional.of(place("Казанский кремль", List.of("Музеи"))));
             when(routePointRepository.save(any(RoutePoint.class)))
                     .thenAnswer(invocation -> {
                         RoutePoint saved = invocation.getArgument(0);
@@ -191,7 +198,9 @@ class PlaceSearchServiceTest {
                         return saved;
                     });
 
-            PointResponse response = service.addPlaceToDay(7L, 1L, 10L, request(List.of("Музеи")));
+            PointResponse response = service.addPlaceToDay(7L, 1L, 10L,
+                    new AddPlaceRequest("Подмена названия", "Подмена адреса", new BigDecimal("1"),
+                            new BigDecimal("2"), "100500", List.of("Кафе")));
 
             ArgumentCaptor<RoutePoint> captor = ArgumentCaptor.forClass(RoutePoint.class);
             verify(routePointRepository).save(captor.capture());
@@ -205,6 +214,9 @@ class PlaceSearchServiceTest {
             assertThat(saved.getCostEstimate()).isNull();
             assertThat(saved.getLatitude().scale()).isLessThanOrEqualTo(6);
             assertThat(response.name()).isEqualTo("Казанский кремль");
+            assertThat(response.dgisId()).isEqualTo("100500");
+            assertThat(response.catalogVerifiedAt()).isNotNull();
+            assertThat(response.latitude()).isEqualByComparingTo("55.796289");
             verify(budgetRecalculator).recalculate(1L, false);
         }
 
@@ -248,7 +260,7 @@ class PlaceSearchServiceTest {
     @DisplayName("rate limit: при лимите 1 запрос/мин второй запрос → TooManyRequestsException")
     void rateLimitsSearch() {
         PlaceSearchService strict = new PlaceSearchService(tripService, dayPlanRepository,
-                routePointRepository, catalogClient, budgetRecalculator, quotaService, switchService, 1, 6);
+                routePointRepository, catalogClient, writer, quotaService, switchService, 1, 6);
         when(tripService.getOwned(7L, 1L)).thenReturn(trip);
         when(tripService.getOwned(7L, 2L)).thenReturn(trip);
         when(catalogClient.search(anyString(), any(), any())).thenReturn(List.of());

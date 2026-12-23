@@ -4,9 +4,8 @@ import ru.shturmanai.dto.request.AddPlaceRequest;
 import ru.shturmanai.dto.response.PlaceResponse;
 import ru.shturmanai.dto.response.PointPhotosResponse;
 import ru.shturmanai.dto.response.PointResponse;
-import ru.shturmanai.entity.DayPlan;
-import ru.shturmanai.entity.PointSource;
 import ru.shturmanai.entity.PointType;
+import ru.shturmanai.entity.DayPlan;
 import ru.shturmanai.entity.RoutePoint;
 import ru.shturmanai.entity.Trip;
 import ru.shturmanai.exception.BadRequestException;
@@ -24,10 +23,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -46,11 +43,13 @@ public class PlaceSearchService {
     private final DayPlanRepository dayPlanRepository;
     private final RoutePointRepository routePointRepository;
     private final DgisCatalogClient catalogClient;
-    private final BudgetRecalculator budgetRecalculator;
+    private final CatalogPointWriter pointWriter;
     private final ru.shturmanai.service.quota.QuotaService quotaService;
     private final ru.shturmanai.service.SwitchService switchService;
     private final int placesPerMinute;
     private final int photosLimit;
+    @Value("${app.generation.candidate-radius-km:25}")
+    private double candidateRadiusKm = 25;
 
     private final Cache<String, Bucket> searchBuckets = Caffeine.newBuilder()
             .expireAfterAccess(Duration.ofMinutes(10)).maximumSize(100_000).build();
@@ -59,7 +58,7 @@ public class PlaceSearchService {
                               DayPlanRepository dayPlanRepository,
                               RoutePointRepository routePointRepository,
                               DgisCatalogClient catalogClient,
-                              BudgetRecalculator budgetRecalculator,
+                              CatalogPointWriter pointWriter,
                               ru.shturmanai.service.quota.QuotaService quotaService,
                               ru.shturmanai.service.SwitchService switchService,
                               @Value("${app.rate-limit.places-per-minute:10}") int placesPerMinute,
@@ -68,7 +67,7 @@ public class PlaceSearchService {
         this.dayPlanRepository = dayPlanRepository;
         this.routePointRepository = routePointRepository;
         this.catalogClient = catalogClient;
-        this.budgetRecalculator = budgetRecalculator;
+        this.pointWriter = pointWriter;
         this.quotaService = quotaService;
         this.switchService = switchService;
         this.placesPerMinute = placesPerMinute;
@@ -111,33 +110,37 @@ public class PlaceSearchService {
         return new PointPhotosResponse(pointId, photos.stream().limit(photosLimit).toList());
     }
 
-    /** Добавление места из поиска 2ГИС в конец дня маршрута. */
-    @Transactional
+    /** Для подтверждения выбора пользователя: сервер проверяет точный ID, а не поля клиента. */
+    public CatalogPlace verifiedPlace(Long userId, Trip trip, String id) {
+        if (id == null || !id.matches("[A-Za-z0-9_:@.-]{1,128}"))
+            throw new BadRequestException("Некорректный ID объекта 2ГИС");
+        switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.PLACES);
+        quotaService.consumeSearch(userId);
+        checkRateLimit(userId);
+        CatalogPlace place = ru.shturmanai.ai.CatalogCandidates.normalize(catalogClient.byId(id).orElse(null));
+        if (place == null || !id.equals(place.externalId()))
+            throw new NotFoundException("Место не найдено в 2ГИС");
+        double radius = Double.isFinite(candidateRadiusKm) ? Math.max(1, Math.min(50, candidateRadiusKm)) : 25;
+        if (new ru.shturmanai.ai.ServerRulesRouteBuilder().haversineKm(
+                trip.getCityLatitude(), trip.getCityLongitude(), place.latitude(), place.longitude()) > radius)
+            throw new BadRequestException("Место вне допустимого радиуса поездки");
+        return place;
+    }
+
+    /** Проверяем место до блокировки поездки. В транзакции остаётся только запись. */
     public PointResponse addPlaceToDay(Long userId, Long tripId, Long dayId, AddPlaceRequest request) {
         Trip trip = tripService.getOwnedEditable(userId, tripId);
-        DayPlan day = dayPlanRepository.findByIdAndTripId(dayId, tripId)
+        dayPlanRepository.findByIdAndTripId(dayId, tripId)
                 .orElseThrow(() -> new NotFoundException("День не найден"));
-
-        String name = request.name() == null ? "" : request.name().trim();
-        if (name.isEmpty()) throw new BadRequestException("Название места не должно быть пустым");
-        BigDecimal lat = request.latitude().setScale(6, RoundingMode.HALF_UP);
-        BigDecimal lon = request.longitude().setScale(6, RoundingMode.HALF_UP);
-
-        RoutePoint point = new RoutePoint();
-        point.setDayPlanId(day.getId());
-        point.setType(mapType(request.rubrics()));
-        point.setName(name);
-        point.setAddress(blankToNull(request.address()));
-        point.setLatitude(lat);
-        point.setLongitude(lon);
-        point.setCostEstimate(null);
-        point.setSource(PointSource.EXTERNAL);
-        point.setOrderIndex(routePointRepository.findMaxOrderIndex(day.getId()) + 1);
-        routePointRepository.save(point);
-        // Стоимость места нулевая, но пересчёт держит снимок бюджета актуальным
-        budgetRecalculator.recalculate(tripId, false);
-        log.info("Место «{}» добавлено в день {} поездки {}", name, day.getDayNumber(), tripId);
-        return PointResponse.from(point);
+        if (request.name() == null || request.name().isBlank())
+            throw new BadRequestException("Название места не должно быть пустым");
+        if (request.externalId() != null && !request.externalId().isBlank()
+                && routePointRepository.findByDayPlanTripIdOrderByOrder(tripId).stream()
+                        .anyMatch(p -> request.externalId().equals(p.getDgisId())))
+            throw new BadRequestException("Это место уже есть в маршруте");
+        CatalogPlace verified = request.externalId() == null || request.externalId().isBlank() ? null
+                : verifiedPlace(userId, trip, request.externalId());
+        return pointWriter.addToDay(userId, tripId, dayId, trip.getVersion(), request, verified);
     }
 
     private boolean belongsToTrip(RoutePoint point, Long tripId) {
@@ -183,5 +186,4 @@ public class PlaceSearchService {
         return false;
     }
 
-    private static String blankToNull(String value) { return value == null || value.isBlank() ? null : value; }
 }

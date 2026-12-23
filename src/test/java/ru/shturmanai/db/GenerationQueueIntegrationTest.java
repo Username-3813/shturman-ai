@@ -54,6 +54,7 @@ import java.time.Duration;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.LocalDate;
 import java.util.concurrent.atomic.AtomicReference;
 import java.time.ZoneOffset;
@@ -696,6 +697,105 @@ class GenerationQueueIntegrationTest {
         assertEquals(1, result.get("rejectedChanges"));
         assertEquals("Музей", jdbc.queryForObject("SELECT name FROM route_points WHERE id=?", String.class, pointId));
         assertEquals("real-id", jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?", String.class, pointId));
+    }
+
+    private ru.shturmanai.integration.catalog.CatalogPlace planningPlace(String id) {
+        return new ru.shturmanai.integration.catalog.CatalogPlace(id, "Музей " + id, "Адрес",
+                new java.math.BigDecimal("55.790000"), new java.math.BigDecimal("49.100000"),
+                null, null, List.of("Музеи"), List.of(), "branch");
+    }
+
+    private void applyCatalogJob(long owner, GenerateJobResponse job,
+                                 List<ru.shturmanai.integration.catalog.CatalogPlace> catalog) {
+        var claim = jobs.claimNext().orElseThrow();
+        assertEquals(job.jobId(), claim.id());
+        var json = app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var request = json.readValue(claim.payload(), ru.shturmanai.ai.RouteGenerationRequest.class);
+        var raw = app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class).build(request, catalog, SelectionMode.AI);
+        var apply = app.getBean(ItineraryApplyService.class);
+        var prepared = apply.prepare(job.jobId(), raw, request, catalog);
+        apply.apply(job.jobId(), raw, SelectionMode.AI, null, prepared);
+        assertEquals(AiJobStatus.PARTIAL, jobs.getOwned(owner, job.jobId()).getStatus());
+
+        // Сравниваем исходное локальное время с TIME в PostgreSQL и повторным чтением через Hibernate.
+        var points = app.getBean(ru.shturmanai.repository.RoutePointRepository.class);
+        long tripId = jobs.getOwned(owner, job.jobId()).getTripId();
+        for (var day : prepared.route().days()) {
+            for (var expected : day.points()) {
+                long id = pointId(tripId, expected.dgisId());
+                assertEquals(expected.start(), jdbc.queryForObject("SELECT start_time FROM route_points WHERE id=?",
+                        (rs, row) -> rs.getObject(1, LocalTime.class), id));
+                assertEquals(expected.end(), jdbc.queryForObject("SELECT end_time FROM route_points WHERE id=?",
+                        (rs, row) -> rs.getObject(1, LocalTime.class), id));
+                var stored = points.findById(id).orElseThrow();
+                assertEquals(expected.start(), stored.getStartTime());
+                assertEquals(expected.end(), stored.getEndTime());
+            }
+        }
+    }
+
+    private long routeVersion(long trip) {
+        return jdbc.queryForObject("SELECT version FROM trips WHERE id=?", Long.class, trip);
+    }
+
+    private long pointId(long trip, String dgisId) {
+        return jdbc.queryForObject("""
+                SELECT p.id FROM route_points p JOIN day_plans d ON d.id=p.day_plan_id
+                WHERE d.trip_id=? AND p.dgis_id=?
+                """, Long.class, trip, dgisId);
+    }
+
+    @Test
+    void replacementKeepsOtherPointsAndRejectsStaleRequiredAndVisitedChanges() {
+        long owner = user(), trip = trip(owner);
+        applyCatalogJob(owner, enqueue(owner, trip, key()), List.of(planningPlace("a"), planningPlace("b"), planningPlace("c")));
+        long point = pointId(trip, "a"), neighbor = pointId(trip, "b");
+        var writer = app.getBean(ru.shturmanai.service.CatalogPointWriter.class);
+        long version = routeVersion(trip);
+        var replace = new ru.shturmanai.dto.request.ReplacePointRequest(version, "new", false);
+        var result = writer.replace(owner, trip, point, replace, planningPlace("new"));
+        assertEquals(point, result.id());
+        assertEquals("new", result.dgisId());
+        assertEquals(neighbor, pointId(trip, "b"));
+        assertNull(result.costEstimate());
+        assertTrue(routeVersion(trip) > version);
+        assertThrows(RouteChangedException.class, () -> writer.replace(owner, trip, point, replace, planningPlace("new")));
+        writer.updateFlags(owner, trip, point, new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip), true, null));
+        assertThrows(ru.shturmanai.exception.ConflictException.class, () -> writer.replace(owner, trip, point,
+                new ru.shturmanai.dto.request.ReplacePointRequest(routeVersion(trip), "other", false), planningPlace("other")));
+        writer.updateFlags(owner, trip, point, new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip), false, true));
+        assertEquals(List.of("new"), jobs.visitedIds(owner, List.of("new", "other")));
+        assertTrue(jobs.visitedIds(user(), List.of("new")).isEmpty());
+        assertThrows(ru.shturmanai.exception.ConflictException.class, () ->
+                itinerary.startGeneration(owner, trip,
+                        new GenerateItineraryRequest(true, routeVersion(trip), null), key()));
+    }
+
+    @Test
+    void regenerationKeepsRequiredPlaceFlagAndCommitsArrivalDepartureOnlyWithResult() {
+        long owner = user(), trip = trip(owner);
+        applyCatalogJob(owner, enqueue(owner, trip, key()), List.of(planningPlace("required")));
+        var writer = app.getBean(ru.shturmanai.service.CatalogPointWriter.class);
+        writer.updateFlags(owner, trip, pointId(trip, "required"),
+                new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip), true, null));
+        var planning = new GenerateItineraryRequest.PlanningRequest(java.time.LocalTime.of(12, 0),
+                java.time.LocalTime.of(16, 0), List.of(), false);
+        var next = itinerary.startGeneration(owner, trip,
+                new GenerateItineraryRequest(true, routeVersion(trip), null, planning), key());
+        assertNull(jdbc.queryForObject("SELECT arrival_time FROM trips WHERE id=?",
+                (rs, row) -> rs.getObject(1, LocalTime.class), trip));
+        assertNull(jdbc.queryForObject("SELECT departure_time FROM trips WHERE id=?",
+                (rs, row) -> rs.getObject(1, LocalTime.class), trip));
+        applyCatalogJob(owner, next, List.of(planningPlace("required"), planningPlace("other")));
+        assertEquals(planning.arrivalTime(), jdbc.queryForObject("SELECT arrival_time FROM trips WHERE id=?",
+                (rs, row) -> rs.getObject(1, LocalTime.class), trip));
+        assertEquals(planning.departureTime(), jdbc.queryForObject("SELECT departure_time FROM trips WHERE id=?",
+                (rs, row) -> rs.getObject(1, LocalTime.class), trip));
+        var storedTrip = app.getBean(ru.shturmanai.repository.TripRepository.class).findById(trip).orElseThrow();
+        assertEquals(planning.arrivalTime(), storedTrip.getArrivalTime());
+        assertEquals(planning.departureTime(), storedTrip.getDepartureTime());
+        assertTrue(jdbc.queryForObject("SELECT required_place FROM route_points WHERE id=?", Boolean.class, pointId(trip, "required")));
+        assertEquals(2, results(owner));
     }
 
     @Test

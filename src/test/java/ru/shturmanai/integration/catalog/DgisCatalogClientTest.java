@@ -67,6 +67,22 @@ class DgisCatalogClientTest {
     }
 
     @Test
+    void parsesOpeningHoursAndSpecialDatesFromProviderItem() {
+        var place = client.parseForTest("""
+                {"result":{"items":[{"id":"test","name":"Музей","type":"branch",
+                "point":{"lat":55.79,"lon":49.10},
+                "schedule":{"Mon":{"working_hours":[{"from":"10:00","to":"18:00"}]}},
+                "schedule_special":[{"date":"2027-05-10","working_hours":[{"from":null,"to":null}]}]
+                }]}}
+                """).getFirst();
+        assertThat(place.openingHours()).isNotNull();
+        assertThat(CatalogOpeningHours.earliest(place.openingHours(), java.time.LocalDate.of(2027,5,10),
+                540, 90, 1200)).isEqualTo(-1);
+        assertThat(CatalogOpeningHours.earliest(place.openingHours(), java.time.LocalDate.of(2027,5,17),
+                540, 90, 1200)).isEqualTo(600);
+    }
+
+    @Test
     @DisplayName("толерантно: point массивом [долгота, широта] и фото строками")
     void parsesLegacyArrayPointAndStringPhotos() {
         String body = """

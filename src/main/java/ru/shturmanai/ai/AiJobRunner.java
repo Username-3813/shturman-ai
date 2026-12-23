@@ -87,7 +87,7 @@ public class AiJobRunner {
             checkCurrent(jobId);
             RouteGenerationRequest request = jsonMapper.readValue(claim.payload(), RouteGenerationRequest.class);
             if (!fallbackEnabled) switchService.requireEnabled(ServiceSwitch.Service.AI);
-            List<CatalogPlace> candidates = findCandidates(jobId, request);
+            List<CatalogPlace> candidates = findCandidates(jobId, claim.userId(), request);
             request = request.withWeather(fetchWeather(request));
             checkCurrent(jobId);
             SelectionMode mode = SelectionMode.AI;
@@ -96,6 +96,12 @@ public class AiJobRunner {
                 switchService.requireEnabled(ServiceSwitch.Service.AI);
                 selected = CatalogCandidates.select(aiClient.generateRoute(request, candidates).rawResponse(),
                         candidates, jsonMapper);
+                // Обязательные объекты не зависят от выбора модели.
+                Map<String, CatalogPlace> merged = new LinkedHashMap<>();
+                for (CatalogPlace p : candidates) if (request.constraints().requiredIds().contains(p.externalId()))
+                    merged.put(p.externalId(), p);
+                for (CatalogPlace p : selected) merged.putIfAbsent(p.externalId(), p);
+                selected = List.copyOf(merged.values());
             } catch (AccountAccessException | ProviderBudgetException e) {
                 // Отказ политики доступа или бюджета не обходится резервным режимом.
                 throw e;
@@ -108,9 +114,9 @@ public class AiJobRunner {
             }
 
             checkCurrent(jobId);
-            raw = serverRulesBuilder.build(request, selected, mode);
             ItineraryApplyService.PreparedRoute prepared;
             try {
+                raw = serverRulesBuilder.build(request, selected, mode);
                 prepared = applyService.prepare(jobId, raw, request, selected);
             } catch (AiResponseException e) {
                 if (!fallbackEnabled || mode != SelectionMode.AI) throw e;
@@ -139,7 +145,7 @@ public class AiJobRunner {
     }
 
     /** Не более шести поисков, без повторов; ошибка источника прекращает поиск. */
-    private List<CatalogPlace> findCandidates(Long jobId, RouteGenerationRequest request) {
+    private List<CatalogPlace> findCandidates(Long jobId, Long ownerId, RouteGenerationRequest request) {
         switchService.requireEnabled(ServiceSwitch.Service.PLACES);
         Map<String, CatalogPlace> candidates = new LinkedHashMap<>();
         for (String interest : queryPhrases(request)) {
@@ -154,6 +160,33 @@ public class AiJobRunner {
             }
             if (candidates.size() >= CatalogCandidates.MAX_CANDIDATES) break;
         }
+        // Дополнительные запросы только по обязательным ID, которых нет в поиске.
+        // Не превышаем фиксированный предел шести таких запросов на задачу.
+        Map<String, CatalogPlace> prioritized = new LinkedHashMap<>();
+        int lookups = 0;
+        for (String id : request.constraints().requiredIds()) {
+            CatalogPlace place = candidates.get(id);
+            if (place == null) {
+                if (++lookups > 6) throw new AiResponseException("REQUIRED_LOOKUP_LIMIT: не более шести уточнений обязательных мест");
+                checkCurrent(jobId);
+                switchService.requireEnabled(ServiceSwitch.Service.PLACES);
+                place = CatalogCandidates.normalize(catalogClient.byId(id).orElse(null));
+            }
+            if (place == null || !id.equals(place.externalId()) ||
+                    serverRulesBuilder.haversineKm(request.latitude(), request.longitude(),
+                            place.latitude(), place.longitude()) > candidateRadiusKm)
+                throw new AiResponseException("REQUIRED_PLACE_NOT_FOUND: обязательное место недоступно");
+            prioritized.put(id, place);
+        }
+        if (!request.constraints().allowRevisit() && !candidates.isEmpty()) {
+            var visited = jobService.visitedIds(ownerId, candidates.keySet());
+            for (String id : visited) if (!prioritized.containsKey(id)) candidates.remove(id);
+        }
+        for (CatalogPlace p : candidates.values()) {
+            if (prioritized.size() >= CatalogCandidates.MAX_CANDIDATES) break;
+            prioritized.putIfAbsent(p.externalId(), p);
+        }
+        candidates = prioritized;
         if (candidates.isEmpty()) throw new ExternalServiceException("NO_CANDIDATES: подходящие места 2ГИС не найдены");
         return List.copyOf(candidates.values());
     }

@@ -160,6 +160,13 @@ public class TripService {
         return trip;
     }
 
+    /** Вызывать из транзакции записи: сначала блокировка поездки, затем правка её точек. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Trip lockOwnedEditable(Long userId, Long tripId) {
+        tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        return getOwnedEditable(userId, tripId);
+    }
+
     @Transactional
 public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
     Trip trip = requireOwner(userId, tripId);
@@ -204,6 +211,9 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
     LocalDate endDate = request.endDate() != null ? request.endDate() : trip.getEndDate();
     validateDates(startDate, endDate);
     validateDuration(startDate, endDate);
+    if (startDate.equals(endDate) && trip.getArrivalTime() != null && trip.getDepartureTime() != null
+            && !trip.getArrivalTime().isBefore(trip.getDepartureTime()))
+        throw new BadRequestException("Для однодневной поездки время отъезда должно быть позже прибытия");
     adjustDays(trip, startDate, endDate);
     trip.setStartDate(startDate);
     trip.setEndDate(endDate);

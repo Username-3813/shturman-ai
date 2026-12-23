@@ -92,4 +92,26 @@ class AiJobCatalogTest {
         verify(jobs).fail(1L, error.getMessage());
         verifyNoInteractions(apply);
     }
+
+    @Test
+    void visitedIsExcludedAndMandatoryIdIsFetchedAndIncludedEvenIfAiOmitsIt() {
+        var a = CatalogGenerationTest.place("a", "Музей А", "55.790000");
+        var b = CatalogGenerationTest.place("b", "Музей Б", "55.791000");
+        var mandatory = CatalogGenerationTest.place("required", "Музей", "55.790000");
+        var r = new RouteGenerationRequest(request.tripId(), request.city(), request.latitude(), request.longitude(),
+                request.timezone(), request.startDate(), request.endDate(), request.budget(), request.peopleCount(),
+                request.adultsCount(), request.childrenCount(), request.currency(), request.interests(),
+                request.preferences(), false, null, new PlanningConstraints(null, null, List.of("required"), false));
+        when(jobs.claimNext()).thenReturn(Optional.of(new AiJobService.ClaimedJob(1L,
+                json.writeValueAsString(r), 9L)));
+        when(catalog.search(anyString(), any(), any())).thenReturn(List.of(a, b));
+        when(catalog.byId("required")).thenReturn(Optional.of(mandatory));
+        when(jobs.visitedIds(eq(9L), anyCollection())).thenReturn(List.of("a"));
+        when(ai.generateRoute(any(), anyList())).thenReturn(new RouteGenerationResult("{\"placeIds\":[\"b\"]}"));
+        runner.runNext();
+        verify(ai).generateRoute(any(), argThat(places -> places.size() == 2 &&
+                places.stream().noneMatch(p -> "a".equals(p.externalId()))));
+        verify(apply).apply(eq(1L), contains("\"dgisId\":\"required\""), eq(SelectionMode.AI), isNull(), isNull());
+        verify(catalog, times(1)).byId("required");
+    }
 }

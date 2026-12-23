@@ -81,7 +81,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Правка дороги сохраняется и пересчитывает бюджет")
     void updatesTransportAndRecalculatesBudget() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
         allowPoint();
 
         PointResponse response = service.updateTransport(USER_ID, TRIP_ID, POINT_ID,
@@ -98,7 +98,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("mode = null убирает участок дороги и пересчитывает бюджет")
     void clearsTransportWhenModeIsNull() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
         allowPoint();
 
         PointResponse response = service.updateTransport(USER_ID, TRIP_ID, POINT_ID,
@@ -111,7 +111,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Нулевой mode без времени в пути отклоняется")
     void rejectsMissingMinutes() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
 
         assertThatThrownBy(() -> service.updateTransport(USER_ID, TRIP_ID, POINT_ID,
                 new UpdateTransportRequest(TransportMode.BUS, null, BigDecimal.ZERO, null)))
@@ -122,7 +122,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Время в пути вне диапазона 1-480 минут отклоняется")
     void rejectsMinutesOutOfRange() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
 
         assertThatThrownBy(() -> service.updateTransport(USER_ID, TRIP_ID, POINT_ID,
                 new UpdateTransportRequest(TransportMode.WALK, 0, BigDecimal.ZERO, null)))
@@ -136,7 +136,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Отрицательная цена проезда отклоняется")
     void rejectsNegativeCost() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
 
         assertThatThrownBy(() -> service.updateTransport(USER_ID, TRIP_ID, POINT_ID,
                 new UpdateTransportRequest(TransportMode.TAXI, 20, new BigDecimal("-5"), null)))
@@ -146,7 +146,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Заметка длиннее 255 символов отклоняется")
     void rejectsLongNote() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
 
         assertThatThrownBy(() -> service.updateTransport(USER_ID, TRIP_ID, POINT_ID,
                 new UpdateTransportRequest(TransportMode.WALK, 10, BigDecimal.ZERO, "а".repeat(256))))
@@ -156,7 +156,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Точка из чужой поездки не находится")
     void rejectsPointFromAnotherTrip() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
         when(routePointRepository.findById(POINT_ID)).thenReturn(Optional.of(point));
         when(dayPlanRepository.findByIdAndTripId(point.getDayPlanId(), TRIP_ID)).thenReturn(Optional.empty());
 
@@ -168,7 +168,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Неизвестная точка не находится")
     void rejectsUnknownPoint() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
         when(routePointRepository.findById(POINT_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.clearTransport(USER_ID, TRIP_ID, POINT_ID))
@@ -179,7 +179,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Статус поездки без правки маршрута блокирует изменение")
     void rejectsNonEditableStatus() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID))
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID))
                 .thenThrow(new BusinessRuleException("В статусе COMPLETED маршрут редактировать нельзя"));
 
         assertThatThrownBy(() -> service.updateTransport(USER_ID, TRIP_ID, POINT_ID,
@@ -190,7 +190,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Первой точке дня без дороги участок добавить нельзя")
     void rejectsFirstPointWithoutLeg() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
         point.setOrderIndex(1);
         point.setTransportMode(null);
         point.setTransportMinutes(null);
@@ -209,7 +209,7 @@ class RoutePointServiceTest {
     @Test
     @DisplayName("Точка из 2ГИС без дороги может получить участок, время округляется до копеек")
     void addsLegToExternalPoint() {
-        when(tripService.getOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
         point.setOrderIndex(3);
         point.setTransportMode(null);
         when(routePointRepository.findById(POINT_ID)).thenReturn(Optional.of(point));

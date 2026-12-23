@@ -33,8 +33,8 @@ public record AddPlaceRequest(
         @DecimalMax(value = "180", message = "Долгота от -180 до 180")
         BigDecimal longitude,
 
-        @Schema(description = "Идентификатор объекта в 2ГИС (опционально)")
-        @Size(max = 64, message = "Идентификатор не длиннее 64 символов")
+        @Schema(description = "ID объекта 2ГИС. Без ID добавляется неподтверждённая ручная точка")
+        @Size(max = 128, message = "Идентификатор не длиннее 128 символов")
         String externalId,
 
         @Schema(description = "Рубрики 2ГИС для подбора типа точки", example = "[\"Музеи\"]")
