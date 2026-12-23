@@ -1,0 +1,95 @@
+package ru.shturmanai.ai;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import ru.shturmanai.entity.SelectionMode;
+import ru.shturmanai.entity.ServiceSwitch;
+import ru.shturmanai.exception.ExternalServiceException;
+import ru.shturmanai.exception.ProviderBudgetException;
+import ru.shturmanai.integration.catalog.DgisCatalogClient;
+import ru.shturmanai.integration.weather.WeatherClient;
+import ru.shturmanai.service.AiJobService;
+import ru.shturmanai.service.ItineraryApplyService;
+import ru.shturmanai.service.SwitchService;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+class AiJobCatalogTest {
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final AiJobService jobs = mock(AiJobService.class);
+    private final ItineraryApplyService apply = mock(ItineraryApplyService.class);
+    private final AiClient ai = mock(AiClient.class);
+    private final WeatherClient weather = mock(WeatherClient.class);
+    private final DgisCatalogClient catalog = mock(DgisCatalogClient.class);
+    private final SwitchService switches = mock(SwitchService.class);
+    private final RouteGenerationRequest request = CatalogGenerationTest.request(null, 10);
+    private final AiJobRunner runner = new AiJobRunner(jobs, apply, ai, weather, catalog,
+            new ServerRulesRouteBuilder(), switches, true, json, 25);
+
+    @BeforeEach
+    void claim() {
+        when(switches.isEnabled(ServiceSwitch.Service.GENERATION)).thenReturn(true);
+        when(jobs.claimNext()).thenReturn(Optional.of(new AiJobService.ClaimedJob(1L,
+                json.writeValueAsString(request), 9L)));
+    }
+
+    @Test
+    void catalogIsReadBeforeAiAndSelectionUsesOnlyReturnedIds() {
+        var a = CatalogGenerationTest.place("a", "Музей А", "55.790000");
+        var b = CatalogGenerationTest.place("b", "Музей Б", "55.791000");
+        when(catalog.search(anyString(), any(), any())).thenReturn(List.of(a, b, a,
+                CatalogGenerationTest.place("far", "Далеко", "57.790000")));
+        when(ai.generateRoute(any(), anyList())).thenReturn(new RouteGenerationResult("{\"placeIds\":[\"b\"]}"));
+        runner.runNext();
+        var ordered = inOrder(catalog, ai, apply);
+        ordered.verify(catalog).search(eq("музеи"), any(), any());
+        ordered.verify(ai).generateRoute(any(), argThat(places -> places.size() == 2));
+        ordered.verify(apply).prepare(eq(1L), contains("\"dgisId\":\"b\""), any(),
+                argThat(places -> places.size() == 1 && places.getFirst().externalId().equals("b")));
+        ordered.verify(apply).apply(eq(1L), contains("\"dgisId\":\"b\""), eq(SelectionMode.AI), isNull(), isNull());
+    }
+
+    @Test
+    void hallucinatedIdUsesSameCatalogWithoutSecondPaidCall() {
+        when(catalog.search(anyString(), any(), any())).thenReturn(List.of(
+                CatalogGenerationTest.place("a", "Музей", "55.790000")));
+        when(ai.generateRoute(any(), anyList())).thenReturn(new RouteGenerationResult("{\"placeIds\":[\"fake\"]}"));
+        runner.runNext();
+        verify(catalog, times(1)).search(anyString(), any(), any());
+        verify(ai, times(1)).generateRoute(any(), anyList());
+        verify(apply).apply(eq(1L), contains("\"dgisId\":\"a\""), eq(SelectionMode.SERVER_RULES), isNull(), isNull());
+    }
+
+    @Test
+    void emptyCatalogStopsBeforePaidAiAndWeather() {
+        when(catalog.search(anyString(), any(), any())).thenReturn(List.of());
+        runner.runNext();
+        verify(jobs).fail(eq(1L), contains("NO_CANDIDATES"));
+        verifyNoInteractions(ai, weather, apply);
+    }
+
+    @Test
+    void catalogErrorStopsInsteadOfRetryingPaidSearch() {
+        when(catalog.search(anyString(), any(), any())).thenThrow(new ExternalServiceException("TEST_CATALOG_FAILURE"));
+        runner.runNext();
+        verify(catalog, times(1)).search(anyString(), any(), any());
+        verify(jobs).fail(1L, "TEST_CATALOG_FAILURE");
+        verifyNoInteractions(ai, weather, apply);
+    }
+
+    @Test
+    void budgetDenialDoesNotApplyFallback() {
+        when(catalog.search(anyString(), any(), any())).thenReturn(List.of(
+                CatalogGenerationTest.place("a", "Музей", "55.790000")));
+        var error = ProviderBudgetException.disabled();
+        when(ai.generateRoute(any(), anyList())).thenThrow(error);
+        runner.runNext();
+        verify(jobs).fail(1L, error.getMessage());
+        verifyNoInteractions(apply);
+    }
+}

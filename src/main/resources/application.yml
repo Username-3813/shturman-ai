@@ -133,6 +133,7 @@ app:
     queue-timeout-seconds: 300
     poll-interval-ms: 1000
     server-rules-fallback: true
+    candidate-radius-km: ${GENERATION_CANDIDATE_RADIUS_KM:25}
 
   # OPS-контур (НФТ-007): отдельная роль, allowlist IP, обязательный TOTP
   ops:

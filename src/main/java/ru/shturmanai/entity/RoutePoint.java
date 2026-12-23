@@ -51,6 +51,17 @@ public class RoutePoint {
     @Column(precision = 9, scale = 6)
     private BigDecimal longitude;
 
+    @Column(name = "dgis_id", length = 128)
+    private String dgisId;
+
+    @Column(name = "catalog_verified_at")
+    private LocalDateTime catalogVerifiedAt;
+
+    public String getDgisId() { return dgisId; }
+    public void setDgisId(String dgisId) { this.dgisId = dgisId; }
+    public LocalDateTime getCatalogVerifiedAt() { return catalogVerifiedAt; }
+    public void setCatalogVerifiedAt(LocalDateTime value) { this.catalogVerifiedAt = value; }
+
     @Column(name = "start_time")
     private LocalTime startTime;
 

@@ -1,6 +1,7 @@
 package ru.shturmanai.ai;
 
 import ru.shturmanai.exception.ExternalServiceException;
+import ru.shturmanai.integration.catalog.CatalogPlace;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -80,10 +81,10 @@ public class OpenAiCompatibleClient implements AiClient {
     }
 
     @Override
-    public RouteGenerationResult generateRoute(RouteGenerationRequest request) {
+    public RouteGenerationResult generateRoute(RouteGenerationRequest request, List<CatalogPlace> candidates) {
         log.info("Генерация маршрута для поездки {} (город={})", request.tripId(), request.city());
         String text = callCompletion(routePromptBuilder.systemPrompt(),
-                routePromptBuilder.userPrompt(request), "route:" + request.tripId());
+                routePromptBuilder.userPrompt(request, candidates), "route:" + request.tripId());
         return new RouteGenerationResult(text);
     }
 

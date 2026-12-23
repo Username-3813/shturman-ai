@@ -1,6 +1,9 @@
 package ru.shturmanai.ai;
 
 import ru.shturmanai.entity.PointType;
+import ru.shturmanai.integration.catalog.CatalogPlace;
+import java.util.Map;
+import java.util.Objects;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -44,11 +47,12 @@ public class AiRouteValidator {
             BigDecimal cost,
             String description,
             BigDecimal confidence,
-            ValidTransport transportFromPrevious
+            ValidTransport transportFromPrevious,
+            String dgisId
     ) {
         ValidPoint withoutTimes() {
             return new ValidPoint(type, name, address, latitude, longitude, null, null, null,
-                    cost, description, confidence, transportFromPrevious);
+                    cost, description, confidence, transportFromPrevious, dgisId);
         }
     }
 
@@ -124,6 +128,63 @@ public class AiRouteValidator {
         addMissingDaysProblem(request, days, problems);
         addBudgetWarning(request, days, warnings);
         return new ValidatedRoute(days, warnings, problems);
+    }
+
+    /** Строгая граница сохранения серверного плана. Не применяется к старым данным. */
+    public ValidatedRoute validateCatalog(String raw, RouteGenerationRequest request,
+                                          Map<String, CatalogPlace> candidates) {
+        AiRouteResponse response = parse(raw);
+        List<ValidDay> days = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        List<String> problems = new ArrayList<>();
+        if (response.warnings() != null) warnings.addAll(response.warnings());
+        Set<String> used = new HashSet<>();
+        PacePolicy policy = ServerRulesRouteBuilder.policy(request);
+        long dayCount = java.time.temporal.ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
+        if (dayCount < 1 || dayCount > 14 || response.days() == null || response.days().size() != dayCount)
+            throw invalidCatalog();
+        for (int i = 0; i < dayCount; i++) {
+            var day = response.days().get(i);
+            LocalDate date = request.startDate().plusDays(i);
+            if (day == null || !date.toString().equals(day.date()) || day.points() == null
+                    || day.points().size() > policy.maxPointsPerDay()) throw invalidCatalog();
+            List<ValidPoint> points = new ArrayList<>();
+            ValidPoint previous = null;
+            for (var dto : day.points()) {
+                if (dto == null || dto.dgisId() == null) throw invalidCatalog();
+                CatalogPlace candidate = candidates.get(dto.dgisId());
+                if (candidate == null || !used.add(dto.dgisId()) || dto.costEstimate() != null
+                        || (dto.transportFromPrevious() != null && dto.transportFromPrevious().cost() != null))
+                    throw invalidCatalog();
+                ValidPoint point = validatePoint(dto, label(date, dto.name()), problems, warnings);
+                if (point == null || !Objects.equals(point.name(), candidate.name())
+                        || !Objects.equals(point.address(), candidate.address())
+                        || !Objects.equals(point.latitude(), candidate.latitude())
+                        || !Objects.equals(point.longitude(), candidate.longitude())
+                        || point.start() == null || point.end() == null
+                        || point.start().isBefore(ServerRulesRouteBuilder.DAY_START)
+                        || point.end().isAfter(ServerRulesRouteBuilder.DAY_END)) throw invalidCatalog();
+                if (previous == null) {
+                    if (dto.transportFromPrevious() != null) throw invalidCatalog();
+                } else {
+                    if (point.transportFromPrevious() == null
+                            || point.transportFromPrevious().minutes() > policy.maxTransferMinutes()
+                            || Duration.between(previous.end(), point.start()).toMinutes()
+                                < policy.bufferMinutes() + point.transportFromPrevious().minutes()) throw invalidCatalog();
+                }
+                points.add(point);
+                previous = point;
+            }
+            if (points.size() < ServerRulesRouteBuilder.minimumPoints(request))
+                problems.add("FEW_PLACES: " + date + ", мест: " + points.size());
+            days.add(new ValidDay(date, truncate(blankToNull(day.title()), 255), blankToNull(day.summary()), List.copyOf(points)));
+        }
+        if (used.isEmpty()) throw new AiResponseException("NO_SCHEDULABLE_PLACES: нет мест, подходящих по темпу и времени");
+        return new ValidatedRoute(List.copyOf(days), List.copyOf(warnings), List.copyOf(problems));
+    }
+
+    private AiResponseException invalidCatalog() {
+        return new AiResponseException("INVALID_CATALOG_ROUTE: план не соответствует проверенным объектам 2ГИС");
     }
 
     private AiRouteResponse parse(String raw) {
@@ -247,7 +308,7 @@ public class AiRouteValidator {
         ValidTransport transport = validateTransport(dto.transportFromPrevious(), label, problems, warnings);
 
         return new ValidPoint(type, name, address, latitude, longitude, start, end, duration,
-                cost, blankToNull(dto.description()), confidence, transport);
+                cost, blankToNull(dto.description()), confidence, transport, dto.dgisId());
     }
 
     /**

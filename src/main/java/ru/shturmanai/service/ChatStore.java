@@ -310,6 +310,17 @@ public class ChatStore {
                 return Optional.empty();
             }
         }
+        // Подмена названия/адреса старой точки не является подтверждением нового объекта.
+        // Для замены потребуется отдельный отбор кандидатов 2ГИС.
+        if ((newType != null && newType != point.getType())
+                || (newName != null && !newName.equals(point.getName()))
+                || (newAddress != null && !newAddress.equals(point.getAddress()))) {
+            return Optional.empty();
+        }
+        // Модель не располагает источником тарифов. Изменение цены должно прийти
+        // из отдельного ручного действия или подтверждённого источника.
+        if (change.costEstimate() != null || change.transportCost() != null) return Optional.empty();
+
         String newDescription = null;
         if (change.description() != null && !change.description().isBlank()) {
             newDescription = change.description().trim();
@@ -317,14 +328,6 @@ public class ChatStore {
                 return Optional.empty();
             }
         }
-        BigDecimal newCost = null;
-        if (change.costEstimate() != null) {
-            if (change.costEstimate().signum() < 0 || change.costEstimate().compareTo(COST_LIMIT) >= 0) {
-                return Optional.empty();
-            }
-            newCost = change.costEstimate().setScale(2, RoundingMode.HALF_UP);
-        }
-
         // транспортные поля валидируем сразу: некорректная дорога отклоняет change целиком
         Map<String, Object> transportBefore = new LinkedHashMap<>();
         Map<String, Object> transportAfter = new LinkedHashMap<>();
@@ -333,37 +336,16 @@ public class ChatStore {
             return Optional.empty();
         }
 
-        if (newType == null && newName == null && newAddress == null && newDescription == null
-                && newCost == null && transportBefore.isEmpty()) {
+        if (newDescription == null && transportBefore.isEmpty()) {
             return Optional.empty();
         }
 
         Map<String, Object> before = new LinkedHashMap<>();
         Map<String, Object> after = new LinkedHashMap<>();
-        if (newType != null && newType != point.getType()) {
-            before.put("type", point.getType().name());
-            after.put("type", newType.name());
-            point.setType(newType);
-        }
-        if (newName != null && !newName.equals(point.getName())) {
-            before.put("name", point.getName());
-            after.put("name", newName);
-            point.setName(newName);
-        }
-        if (newAddress != null && !newAddress.equals(point.getAddress())) {
-            before.put("address", point.getAddress());
-            after.put("address", newAddress);
-            point.setAddress(newAddress);
-        }
         if (newDescription != null && !newDescription.equals(point.getDescription())) {
             before.put("description", point.getDescription());
             after.put("description", newDescription);
             point.setDescription(newDescription);
-        }
-        if (newCost != null && (point.getCostEstimate() == null || newCost.compareTo(point.getCostEstimate()) != 0)) {
-            before.put("costEstimate", point.getCostEstimate());
-            after.put("costEstimate", newCost);
-            point.setCostEstimate(newCost);
         }
         before.putAll(transportBefore);
         after.putAll(transportAfter);

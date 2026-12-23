@@ -64,7 +64,7 @@ class ServerRulesRouteBuilderTest {
         ServerRulesRouteBuilder.TransportEstimate city = builder.estimateTransport(
                 new BigDecimal("55.796289"), new BigDecimal("49.108795"),
                 new BigDecimal("55.814274"), new BigDecimal("49.108795"));
-        assertThat(city.mode()).isEqualTo("BUS");
+        assertThat(city.mode()).isEqualTo("OTHER");
         assertThat(city.estimate()).isTrue();
     }
 

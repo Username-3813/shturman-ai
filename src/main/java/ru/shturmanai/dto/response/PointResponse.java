@@ -25,11 +25,13 @@ public record PointResponse(
         @Schema(description = "Переезд от предыдущей точки (для первой точки дня null)") TransportResponse transportFromPrevious,
         @Schema(description = "Цена посещения. null для неизвестной цены, 0 для бесплатного входа") BigDecimal costEstimate,
         @Schema(description = "Порядок в дне, начиная с 1") int orderIndex,
-        @Schema(description = "Источник: AI, USER, EXTERNAL") String source,
+        @Schema(description = "Источник: AI, SERVER, USER, EXTERNAL") String source,
         BigDecimal confidence,
         Instant createdAt,
         Instant updatedAt,
-        @Schema(description = "Версия для оптимистичной блокировки") Long version
+        @Schema(description = "Версия для оптимистичной блокировки") Long version,
+        @Schema(description = "ID объекта 2ГИС, null если источник не подтверждён сервером") String dgisId,
+        @Schema(description = "Время принятия снимка каталога сервером (UTC)") Instant catalogVerifiedAt
 ) {
     public static PointResponse from(RoutePoint point) {
         return new PointResponse(
@@ -51,7 +53,8 @@ public record PointResponse(
                 point.getConfidence(),
                 point.getCreatedAt().toInstant(ZoneOffset.UTC),
                 point.getUpdatedAt().toInstant(ZoneOffset.UTC),
-                point.getVersion());
+                point.getVersion(), point.getDgisId(),
+                point.getCatalogVerifiedAt() == null ? null : point.getCatalogVerifiedAt().toInstant(ZoneOffset.UTC));
     }
 
     @Schema(description = "Переезд от предыдущей точки маршрута")

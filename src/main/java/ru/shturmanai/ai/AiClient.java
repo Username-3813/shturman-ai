@@ -1,12 +1,15 @@
 package ru.shturmanai.ai;
 
+import ru.shturmanai.integration.catalog.CatalogPlace;
+import java.util.List;
+
 public interface AiClient {
 
     /**
-     * Генерирует маршрут. Возвращает сырой JSON в формате пункта 10.3 ТЗ.
+     * Выбирает ID из предоставленного каталога. Расписание строит сервер.
      * Сервис недоступен или ответ не получен: ExternalServiceException.
      */
-    RouteGenerationResult generateRoute (RouteGenerationRequest request);
+    RouteGenerationResult generateRoute(RouteGenerationRequest request, List<CatalogPlace> candidates);
     ChatResponse chat(ChatRequest request);
 
     /**

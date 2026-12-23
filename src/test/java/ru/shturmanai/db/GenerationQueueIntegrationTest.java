@@ -623,19 +623,33 @@ class GenerationQueueIntegrationTest {
     }
 
     private ItineraryApplyService.PreparedRoute prepared(boolean partial) {
-        var days = List.of(new AiRouteValidator.ValidDay(LocalDate.of(2027, 5, 10), "День 1", "План", List.of()));
+        var catalog = new ru.shturmanai.integration.catalog.CatalogPlace("test-dgis-id", "Музей",
+                "Тестовая улица, 1", new java.math.BigDecimal("55.790000"), new java.math.BigDecimal("49.100000"),
+                null, null, List.of("Музеи"), List.of(), "branch");
+        var point = new AiRouteValidator.ValidPoint(ru.shturmanai.entity.PointType.ATTRACTION,
+                catalog.name(), catalog.address(), catalog.latitude(), catalog.longitude(),
+                java.time.LocalTime.of(10, 0), java.time.LocalTime.of(11, 30), 90,
+                null, null, null, null, catalog.externalId());
+        var days = List.of(new AiRouteValidator.ValidDay(LocalDate.of(2027, 5, 10), "День 1", "План", List.of(point)));
         var route = new AiRouteValidator.ValidatedRoute(days, List.of(), partial ? List.of("TEST_PARTIAL") : List.of());
-        return new ItineraryApplyService.PreparedRoute(route, Map.of());
+        return new ItineraryApplyService.PreparedRoute(route, Map.of(catalog.externalId(), catalog),
+                LocalDateTime.now(ZoneOffset.UTC));
     }
 
     @Test
     void committedSuccessAndPartialUseResultSlotsAndRejectedAdmissionIsFree() {
         long owner = user();
         var apply = app.getBean(ItineraryApplyService.class);
-        var first = enqueue(owner, trip(owner), key());
+        long firstTrip = trip(owner);
+        var first = enqueue(owner, firstTrip, key());
         assertEquals(first.jobId(), jobs.claimNext().orElseThrow().id());
         apply.apply(first.jobId(), "{}", SelectionMode.AI, null, prepared(false));
         assertEquals(AiJobStatus.SUCCEEDED, jobs.getOwned(owner, first.jobId()).getStatus());
+        assertEquals(1L, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM route_points p JOIN day_plans d ON d.id=p.day_plan_id
+                WHERE d.trip_id=? AND p.dgis_id='test-dgis-id' AND p.catalog_verified_at IS NOT NULL
+                  AND p.name='Музей' AND p.cost_estimate IS NULL AND p.latitude=55.79 AND p.longitude=49.10
+                """, Long.class, firstTrip));
         var second = enqueue(owner, trip(owner), key());
         assertEquals(second.jobId(), jobs.claimNext().orElseThrow().id());
         apply.apply(second.jobId(), "{}", SelectionMode.AI, null, prepared(true));
@@ -650,6 +664,38 @@ class GenerationQueueIntegrationTest {
         assertEquals(2, state.resultsApplied());
         assertEquals(0, state.activeReservations());
         assertEquals(0, state.legacyOccupiedSlots());
+    }
+
+    @Test
+    void catalogPlanPersistsCanonicalPointAndChatCannotReplaceItWithUnverifiedObject() {
+        long owner = user(), trip = trip(owner);
+        var job = enqueue(owner, trip, key());
+        var claim = jobs.claimNext().orElseThrow();
+        var json = app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var request = json.readValue(claim.payload(), ru.shturmanai.ai.RouteGenerationRequest.class);
+        var catalog = List.of(new ru.shturmanai.integration.catalog.CatalogPlace(
+                "real-id", "Музей", "Адрес", new java.math.BigDecimal("55.790000"),
+                new java.math.BigDecimal("49.100000"), null, null, List.of("Музеи"), List.of(), "branch"));
+        var raw = app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class).build(request, catalog, SelectionMode.AI);
+        var applier = app.getBean(ItineraryApplyService.class);
+        assertThrows(ru.shturmanai.ai.AiResponseException.class,
+                () -> applier.prepare(job.jobId(), raw.replace("real-id", "invented-id"), request, catalog));
+        var prepared = applier.prepare(job.jobId(), raw, request, catalog);
+        applier.apply(job.jobId(), raw, SelectionMode.AI, null, prepared);
+        assertEquals(AiJobStatus.PARTIAL, jobs.getOwned(owner, job.jobId()).getStatus());
+        long pointId = jdbc.queryForObject("""
+                SELECT p.id FROM route_points p JOIN day_plans d ON d.id=p.day_plan_id WHERE d.trip_id=?
+                """, Long.class, trip);
+        assertEquals(2L, jdbc.queryForObject("SELECT COUNT(*) FROM day_plans WHERE trip_id=?", Long.class, trip));
+        assertEquals("real-id", jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?", String.class, pointId));
+        var chat = app.getBean(ru.shturmanai.service.ChatStore.class);
+        var change = new ru.shturmanai.ai.ChatResponse.PointChange(pointId, "Вымышленное место", null,
+                "Вымышленный адрес", null, null, null, null, null, null, false);
+        var proposal = chat.saveAiReply(trip, null, new ru.shturmanai.ai.ChatResponse("Замена", List.of(change)));
+        var result = chat.applyProposal(owner, trip, proposal.getId(), null);
+        assertEquals(1, result.get("rejectedChanges"));
+        assertEquals("Музей", jdbc.queryForObject("SELECT name FROM route_points WHERE id=?", String.class, pointId));
+        assertEquals("real-id", jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?", String.class, pointId));
     }
 
     @Test

@@ -2,23 +2,20 @@ package ru.shturmanai.ai;
 
 import org.springframework.stereotype.Component;
 import ru.shturmanai.integration.catalog.CatalogPlace;
+import ru.shturmanai.entity.SelectionMode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 
 /**
- * Серверный отбор мест и построение маршрута без ИИ (ТЗ 5.0, ГТ-065, КА-060).
+ * Детерминированное расписание для подтверждённых кандидатов в режимах AI и SERVER_RULES.
  *
  * Реализует правила:
  * <ul>
@@ -36,8 +33,7 @@ import java.util.Set;
  *   <li>ГТ-065 — цены без источника остаются неизвестными: стоимость не
  *       придумывается.</li>
  * </ul>
- * Результат формируется в том же JSON-контракте, что и ответ ИИ, поэтому
- * проходит тот же валидатор и планировщик записи.
+ * Результат формируется сервером и проходит строгую валидацию по снимку каталога.
  */
 @Component
 public class ServerRulesRouteBuilder {
@@ -51,7 +47,7 @@ public class ServerRulesRouteBuilder {
     private static final double CITY_SPEED_KMH = 20.0;
     private static final double DETOUR_COEFF = 1.3;
     private static final int SMOOTHING_K = 5;
-    private static final int MIN_POINTS_PER_DAY = 3;
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     // Веса 0.4 (стартовые значения; калибровка по ТЗ 0.4)
     private static final double W_INTERESTS = 0.30;
@@ -68,39 +64,56 @@ public class ServerRulesRouteBuilder {
     }
 
     public String build(RouteGenerationRequest request, List<CatalogPlace> candidates) {
-        long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
-        PacePolicy policy = request.preferences() != null && request.preferences().pacePolicy() != null
-                ? request.preferences().pacePolicy()
-                : PacePolicy.of(request.preferences() == null ? Pace.MODERATE : request.preferences().pace(),
-                        null, null);
+        return build(request, candidates, SelectionMode.SERVER_RULES);
+    }
 
-        List<ScoredPlace> ranked = rank(candidates, request);
-        List<ScoredPlace> pool = new ArrayList<>(ranked);
-        Map<String, Integer> rubricDays = new HashMap<>();
+    public String build(RouteGenerationRequest request, List<CatalogPlace> candidates, SelectionMode mode) {
+        long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
+        if (days < 1 || days > 14) throw new AiResponseException("INVALID_TRIP_DATES");
+        PacePolicy policy = policy(request);
+        List<ScoredPlace> pool = new ArrayList<>(rank(
+                List.copyOf(CatalogCandidates.index(candidates).values()), request));
 
         StringBuilder daysJson = new StringBuilder();
         List<String> warnings = new ArrayList<>();
-        warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети");
-        warnings.add("COST_ESTIMATED: цены посещений не подтверждены и не включены в расчёт");
+        if (mode == SelectionMode.SERVER_RULES)
+            warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети");
+        warnings.add("COST_UNKNOWN: цены посещений и переездов не подтверждены");
+        warnings.add("TIME_ESTIMATED: длительность и время переездов оценены, часы работы и транспортные маршруты не проверены");
 
         for (int dayIndex = 0; dayIndex < days; dayIndex++) {
             LocalDate date = request.startDate().plusDays(dayIndex);
-            List<PlannedPoint> planned = planDay(pool, policy, request);
-            if (planned.size() < MIN_POINTS_PER_DAY) {
-                warnings.add("FEW_PLACES: в дне " + date + " меньше " + MIN_POINTS_PER_DAY
+            int target = Math.min(policy.maxPointsPerDay(), (int) Math.ceil((double) pool.size() / (days - dayIndex)));
+            List<PlannedPoint> planned = planDay(pool, policy, request, target);
+            if (planned.size() < minimumPoints(request)) {
+                warnings.add("FEW_PLACES: в дне " + date + " меньше " + minimumPoints(request)
                         + " мест (" + planned.size() + ")");
             }
-            if (planned.isEmpty()) {
-                warnings.add("DAY_NOT_BUILT: день " + date + " построить не удалось");
-            }
-            if (dayIndex > 0) {
-                daysJson.append(',');
-            }
-            appendDay(daysJson, date, planned, rubricDays);
+            if (planned.isEmpty()) warnings.add("DAY_NOT_BUILT: день " + date + " оставлен свободным");
+            if (dayIndex > 0) daysJson.append(',');
+            appendDay(daysJson, date, planned, mode);
         }
 
         return "{\"days\":[" + daysJson + "],\"warnings\":"
                 + toJsonArray(warnings) + "}";
+    }
+
+    public static PacePolicy policy(RouteGenerationRequest request) {
+        return request.preferences() != null && request.preferences().pacePolicy() != null
+                ? request.preferences().pacePolicy()
+                : PacePolicy.of(request.preferences() == null ? Pace.MODERATE : request.preferences().pace(),
+                        null, null);
+    }
+
+    public static int minimumPoints(RouteGenerationRequest request) {
+        Pace pace = request.preferences() == null ? Pace.MODERATE : request.preferences().normalizedPace();
+        int minimum = switch (pace) {
+            case SLOW -> 3;
+            case INTENSE -> 7;
+            case INDIVIDUAL -> 1;
+            default -> 5;
+        };
+        return Math.min(minimum, policy(request).maxPointsPerDay());
     }
 
     /** Ранжирование кандидатов по взвешенной сумме признаков (0.4, ГТ-048). */
@@ -115,15 +128,17 @@ public class ServerRulesRouteBuilder {
                 .mapToDouble(p -> haversineKm(request.latitude(), request.longitude(), p.latitude(), p.longitude()))
                 .max().orElse(1.0);
 
+        double meanRating = candidates.stream().filter(p -> p.rating() != null)
+                .mapToDouble(p -> p.rating().doubleValue()).average().orElse(2.5);
         List<ScoredPlace> scored = new ArrayList<>();
         for (CatalogPlace place : candidates) {
             int matches = interestMatches(place, interests);
             double interestsScore = interests.isEmpty() ? 0.5
                     : Math.min(1.0, (double) matches / Math.max(1, Math.min(3, interests.size())));
-            double ratingScore = smoothRating(place);
+            double ratingScore = smoothRating(place, meanRating);
             double reviewsScore = place.reviewsCount() == null || maxReviews == 0
                     ? 0.0
-                    : Math.min(1.0, place.reviewsCount() / maxReviews);
+                    : Math.min(1.0, Math.max(0, place.reviewsCount()) / maxReviews);
             double distanceKm = haversineKm(request.latitude(), request.longitude(), place.latitude(), place.longitude());
             double proximityScore = maxDistance == 0 ? 1.0 : 1.0 - (distanceKm / maxDistance);
             double budgetScore = 0.5;   // цены у каталога нет: нейтральная оценка (0.4)
@@ -154,9 +169,10 @@ public class ServerRulesRouteBuilder {
     }
 
     /** Сглаживание рейтинга: (n×r + k×m)/(n + k), m = средняя по набору (0.4). */
-    private double smoothRating(CatalogPlace place) {
-        if (place.rating() == null) return 0.5; // нейтральная оценка, место остаётся кандидатом
-        return Math.min(1.0, place.rating().doubleValue() / 5.0);
+    private double smoothRating(CatalogPlace place, double meanRating) {
+        if (place.rating() == null) return 0.5;
+        double n = place.reviewsCount() == null ? 0 : Math.max(0, place.reviewsCount());
+        return Math.max(0, Math.min(1.0, (n * place.rating().doubleValue() + SMOOTHING_K * meanRating) / (n + SMOOTHING_K) / 5.0));
     }
 
     private int interestMatches(CatalogPlace place, List<String> interests) {
@@ -175,66 +191,71 @@ public class ServerRulesRouteBuilder {
         return matches;
     }
 
-    /** Планирует один день: ближайший допустимый сосед с проверкой окна и темпа (ГТ-050). */
+    /** Время считаем в минутах от полуночи: переход через полночь невозможен. */
     private List<PlannedPoint> planDay(List<ScoredPlace> pool, PacePolicy policy,
-                                       RouteGenerationRequest request) {
+                                       RouteGenerationRequest request, int target) {
         List<PlannedPoint> result = new ArrayList<>();
-        int taken = 0;
-        LocalTime cursor = DAY_START;
+        int cursor = DAY_START.toSecondOfDay() / 60;
+        int dayEnd = DAY_END.toSecondOfDay() / 60;
         BigDecimal prevLat = request.latitude();
         BigDecimal prevLon = request.longitude();
+        double walkingKm = 0;
+        RoutePreferences prefs = request.preferences();
 
-        while (taken < policy.maxPointsPerDay() && !pool.isEmpty()) {
-            // Ближайший допустимый сосед: из топ-кандидатов выбираем ближайший (ГТ-040)
-            ScoredPlace chosen = pickNearest(pool, prevLat, prevLon, policy);
-            int duration = durationOf(chosen.place());
-            TransportEstimate transport = estimateTransport(prevLat, prevLon,
-                    chosen.place().latitude(), chosen.place().longitude());
-
-            // Прибытие = конец предыдущего посещения + дорога + буфер (ГТ-050.3)
-            LocalTime arrival = (result.isEmpty() && transport.minutes() == 0)
-                    ? cursor
-                    : cursor.plusMinutes(transport.minutes() + (result.isEmpty() ? 0 : policy.bufferMinutes()));
-            LocalTime start = arrival.isBefore(DAY_START) ? DAY_START : arrival;
-            LocalTime end = start.plusMinutes(duration);
-            if (end.isAfter(DAY_END)) {
-                // Точка не помещается в день: исключается из расписания (ГТ-050.5, ГТ-025)
-                pool.remove(chosen);
-                continue;
+        while (result.size() < target && !pool.isEmpty()) {
+            ScoredPlace chosen = null;
+            TransportEstimate chosenTransport = null;
+            double chosenDistance = Double.POSITIVE_INFINITY;
+            int chosenStart = 0;
+            int chosenEnd = 0;
+            double chosenWalkKm = 0;
+            int feasible = 0;
+            for (ScoredPlace candidate : pool) {
+                double distance = haversineKm(prevLat, prevLon, candidate.place().latitude(), candidate.place().longitude());
+                TransportEstimate transport = preferredTransport(distance, prefs);
+                if (transport.minutes() > policy.maxTransferMinutes()) continue;
+                double walkKm = transport.mode().equals("WALK") ? distance * DETOUR_COEFF : 0;
+                if (prefs != null && prefs.maxDailyWalkingKm() > 0
+                        && walkingKm + walkKm > prefs.maxDailyWalkingKm()) continue;
+                int start = cursor + transport.minutes() + (result.isEmpty() ? 0 : policy.bufferMinutes());
+                int end = start + durationOf(candidate.place());
+                if (end > dayEnd) continue;
+                // Ближайший из первых 12 допустимых по весу; недопустимые остаются на другой день.
+                if (distance < chosenDistance) {
+                    chosen = candidate;
+                    chosenTransport = transport;
+                    chosenDistance = distance;
+                    chosenStart = start;
+                    chosenEnd = end;
+                    chosenWalkKm = walkKm;
+                }
+                if (++feasible >= 12) break;
             }
-
-            result.add(new PlannedPoint(chosen.place(), start, end, duration, transport));
-            cursor = end;
+            if (chosen == null) break;
+            result.add(new PlannedPoint(chosen.place(), LocalTime.ofSecondOfDay(chosenStart * 60L),
+                    LocalTime.ofSecondOfDay(chosenEnd * 60L), chosenEnd - chosenStart, chosenTransport));
+            cursor = chosenEnd;
+            walkingKm += chosenWalkKm;
             prevLat = chosen.place().latitude();
             prevLon = chosen.place().longitude();
             pool.remove(chosen);
-            taken++;
         }
         return result;
     }
 
-    private ScoredPlace pickNearest(List<ScoredPlace> pool, BigDecimal lat, BigDecimal lon,
-                                    PacePolicy policy) {
-        ScoredPlace best = null;
-        double bestDistance = Double.MAX_VALUE;
-        // рассматриваем только первые кандидаты по весу (окно кандидатов на день — ГТ-011)
-        int window = Math.min(pool.size(), 12);
-        for (int i = 0; i < window; i++) {
-            ScoredPlace candidate = pool.get(i);
-            double d = haversineKm(lat, lon, candidate.place().latitude(), candidate.place().longitude());
-            // кандидаты с расстоянием больше лимита переезда пропускаем
-            int driveMinutes = estimateTransport(lat, lon,
-                    candidate.place().latitude(), candidate.place().longitude()).minutes();
-            if (driveMinutes > policy.maxTransferMinutes()) continue;
-            if (d < bestDistance) {
-                bestDistance = d;
-                best = candidate;
-            }
-        }
-        if (best == null && !pool.isEmpty()) {
-            best = pool.get(0); // ни один не влезает по лимиту переезда — берём лучший по весу
-        }
-        return best;
+    private TransportEstimate preferredTransport(double km, RoutePreferences prefs) {
+        int walk = Math.max(1, (int) Math.ceil(60 * km * DETOUR_COEFF / WALK_SPEED_KMH));
+        int city = Math.max(1, (int) Math.ceil(60 * km * DETOUR_COEFF / CITY_SPEED_KMH));
+        String preference = prefs == null || prefs.transportPreference() == null ? "COMBINED" : prefs.transportPreference();
+        return switch (preference) {
+            case "WALK" -> new TransportEstimate("WALK", walk, true);
+            case "PUBLIC_TRANSPORT" -> new TransportEstimate("OTHER", city, true);
+            case "TAXI" -> new TransportEstimate("TAXI", city, true);
+            case "CARSHARING" -> new TransportEstimate("CAR", city, true);
+            default -> km <= 1.2 && walk <= 30
+                    ? new TransportEstimate("WALK", walk, true)
+                    : new TransportEstimate("OTHER", city, true);
+        };
     }
 
     /** Длительность посещения по рубрикам (ГТ-049): первая подходящая запись справочника. */
@@ -266,14 +287,7 @@ public class ServerRulesRouteBuilder {
      */
     public TransportEstimate estimateTransport(BigDecimal fromLat, BigDecimal fromLon,
                                                BigDecimal toLat, BigDecimal toLon) {
-        double km = haversineKm(fromLat, fromLon, toLat, toLon);
-        int walkMinutes = (int) Math.ceil(60.0 * km * DETOUR_COEFF / WALK_SPEED_KMH);
-        if (km <= 1.2 && walkMinutes <= 30) {
-            return new TransportEstimate("WALK", walkMinutes, true);
-        }
-        int cityMinutes = (int) Math.ceil(60.0 * km * DETOUR_COEFF / CITY_SPEED_KMH);
-        String mode = km <= 3.0 ? "BUS" : "METRO";
-        return new TransportEstimate(mode, cityMinutes, true);
+        return preferredTransport(haversineKm(fromLat, fromLon, toLat, toLon), null);
     }
 
     public record TransportEstimate(String mode, int minutes, boolean estimate) {
@@ -292,20 +306,22 @@ public class ServerRulesRouteBuilder {
     }
 
     // ------------------------------------------------------------------
-    // Формирование JSON контракта ИИ
+    // Формирование JSON серверного плана
     // ------------------------------------------------------------------
 
     private void appendDay(StringBuilder sb, LocalDate date, List<PlannedPoint> planned,
-                           Map<String, Integer> rubricDays) {
+                           SelectionMode mode) {
         sb.append("{\"date\":\"").append(date).append("\",");
         sb.append("\"title\":\"День ").append(date).append("\",");
-        sb.append("\"summary\":\"Маршрут построен серверным отбором по интересам поездки\",");
+        sb.append("\"summary\":").append(quote(planned.isEmpty()
+                ? "Свободное время: нет подходящих подтверждённых мест"
+                : "Расписание составлено сервером по каталогу 2ГИС")).append(',');
         sb.append("\"points\":[");
-        Set<String> usedRubrics = new HashSet<>();
         for (int i = 0; i < planned.size(); i++) {
             if (i > 0) sb.append(',');
             PlannedPoint point = planned.get(i);
-            sb.append("{\"name\":").append(quote(point.place().name()));
+            sb.append("{\"dgisId\":").append(quote(point.place().externalId()));
+            sb.append(",\"name\":").append(quote(point.place().name()));
             sb.append(",\"type\":\"").append(typeOf(point.place())).append('"');
             if (point.place().address() != null) {
                 sb.append(",\"address\":").append(quote(point.place().address()));
@@ -316,8 +332,9 @@ public class ServerRulesRouteBuilder {
             sb.append(",\"endTime\":\"").append(point.end()).append('"');
             sb.append(",\"durationMinutes\":").append(point.duration());
             // ГТ-065: цены без источника остаются неизвестными — стоимость не указываем
-            sb.append(",\"description\":\"Выбрано серверным отбором по интересам и расписанию\"");
-            sb.append(",\"confidence\":0.5");
+            sb.append(",\"description\":").append(quote(mode == SelectionMode.AI
+                    ? "Выбрано ИИ из каталога 2ГИС, расписание составлено сервером"
+                    : "Выбрано сервером из каталога 2ГИС"));
             if (i > 0) {
                 TransportEstimate t = point.transport();
                 sb.append(",\"transportFromPrevious\":{\"mode\":\"").append(t.mode())
@@ -325,17 +342,8 @@ public class ServerRulesRouteBuilder {
                         .append(",\"cost\":null,\"note\":\"оценка по расстоянию (ESTIMATE)\"}");
             }
             sb.append('}'); // закрываем объект точки
-            usedRubrics.add(primaryRubric(point.place()));
         }
         sb.append("]}");
-        // разнообразие: уникальные рубрики дня снижают вес повторов в последующих днях
-        for (String rubric : usedRubrics) {
-            rubricDays.merge(rubric, 1, Integer::sum);
-        }
-    }
-
-    private String primaryRubric(CatalogPlace place) {
-        return place.rubrics() == null || place.rubrics().isEmpty() ? "" : place.rubrics().get(0);
     }
 
     private String toJsonArray(List<String> values) {
@@ -348,8 +356,7 @@ public class ServerRulesRouteBuilder {
     }
 
     private String quote(String value) {
-        String safe = value == null ? "" : value.replace("\\", "\\\\").replace("\"", "\\\"");
-        return "\"" + safe + "\"";
+        return JSON.writeValueAsString(value);
     }
 
     private String normalize(String value) {

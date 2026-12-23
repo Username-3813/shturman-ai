@@ -3,6 +3,8 @@ package ru.shturmanai.ai;
 import ru.shturmanai.entity.SelectionMode;
 import ru.shturmanai.service.provider.ProviderCallContext;
 import ru.shturmanai.exception.ExternalServiceException;
+import ru.shturmanai.exception.AccountAccessException;
+import ru.shturmanai.exception.ProviderBudgetException;
 import ru.shturmanai.integration.catalog.CatalogPlace;
 import ru.shturmanai.integration.catalog.DgisCatalogClient;
 import ru.shturmanai.service.AiJobService;
@@ -14,7 +16,10 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.List;
 import ru.shturmanai.integration.weather.WeatherClient;
 import ru.shturmanai.integration.weather.WeatherForecast;
@@ -43,6 +48,7 @@ public class AiJobRunner {
     private final ru.shturmanai.service.SwitchService switchService;
     private final boolean fallbackEnabled;
     private final JsonMapper jsonMapper;
+    private final double candidateRadiusKm;
 
     public AiJobRunner(AiJobService jobService,
                        ItineraryApplyService applyService,
@@ -52,7 +58,8 @@ public class AiJobRunner {
                        ServerRulesRouteBuilder serverRulesBuilder,
                        ru.shturmanai.service.SwitchService switchService,
                        @Value("${app.generation.server-rules-fallback:true}") boolean fallbackEnabled,
-                       JsonMapper jsonMapper) {
+                       JsonMapper jsonMapper,
+                       @Value("${app.generation.candidate-radius-km:25}") double candidateRadiusKm) {
         this.jobService = jobService;
         this.applyService = applyService;
         this.aiClient = aiClient;
@@ -62,6 +69,7 @@ public class AiJobRunner {
         this.switchService = switchService;
         this.fallbackEnabled = fallbackEnabled;
         this.jsonMapper = jsonMapper;
+        this.candidateRadiusKm = Double.isFinite(candidateRadiusKm) ? Math.max(1, Math.min(50, candidateRadiusKm)) : 25;
     }
 
     @Async("aiTaskExecutor")
@@ -78,26 +86,41 @@ public class AiJobRunner {
         try {
             checkCurrent(jobId);
             RouteGenerationRequest request = jsonMapper.readValue(claim.payload(), RouteGenerationRequest.class);
+            if (!fallbackEnabled) switchService.requireEnabled(ServiceSwitch.Service.AI);
+            List<CatalogPlace> candidates = findCandidates(jobId, request);
             request = request.withWeather(fetchWeather(request));
             checkCurrent(jobId);
             SelectionMode mode = SelectionMode.AI;
-
+            List<CatalogPlace> selected;
             try {
                 switchService.requireEnabled(ServiceSwitch.Service.AI);
-                raw = aiClient.generateRoute(request).rawResponse();
-            } catch (ExternalServiceException e) {
-                if (!fallbackEnabled) {
-                    throw e;
-                }
-                log.warn("Задача {}: ИИ недоступен ({}), включается серверный отбор SERVER_RULES",
-                        jobId, e.getMessage());
+                selected = CatalogCandidates.select(aiClient.generateRoute(request, candidates).rawResponse(),
+                        candidates, jsonMapper);
+            } catch (AccountAccessException | ProviderBudgetException e) {
+                // Отказ политики доступа или бюджета не обходится резервным режимом.
+                throw e;
+            } catch (ExternalServiceException | AiResponseException e) {
+                if (!fallbackEnabled) throw e;
+                log.warn("Задача {}: ошибка отбора ИИ, используется SERVER_RULES", jobId);
                 checkCurrent(jobId);
-                raw = serverRules(jobId, request);
+                selected = candidates;
                 mode = SelectionMode.SERVER_RULES;
             }
 
             checkCurrent(jobId);
-            var prepared = applyService.prepare(jobId, raw, request);
+            raw = serverRulesBuilder.build(request, selected, mode);
+            ItineraryApplyService.PreparedRoute prepared;
+            try {
+                prepared = applyService.prepare(jobId, raw, request, selected);
+            } catch (AiResponseException e) {
+                if (!fallbackEnabled || mode != SelectionMode.AI) throw e;
+                // Допустимые ID, но выбранный набор не укладывается в расписание.
+                // Пробуем весь уже оплаченный снимок без повторных внешних вызовов.
+                mode = SelectionMode.SERVER_RULES;
+                checkCurrent(jobId);
+                raw = serverRulesBuilder.build(request, candidates, mode);
+                prepared = applyService.prepare(jobId, raw, request, candidates);
+            }
             checkCurrent(jobId);
             applyService.apply(jobId, raw, mode, request.weather(), prepared);
             log.info("Задача генерации {} обработана в режиме {}", jobId, mode);
@@ -115,38 +138,24 @@ public class AiJobRunner {
         }
     }
 
-    /**
-     * Серверный отбор без ИИ (ГТ-065). Поиск выполняется через Places API 2ГИС
-     * по интересам поездки; при отсутствии разрешённого источника мест генерация
-     * останавливается с ошибкой — вымышленные места не создаются (КА-060).
-     */
-    private String serverRules(Long jobId, RouteGenerationRequest request) {
-        if (!switchService.isEnabled(ru.shturmanai.entity.ServiceSwitch.Service.PLACES)) {
-            throw new ExternalServiceException(
-                    "ИИ недоступен, а поиск мест отключён: маршрут построить нельзя");
-        }
-        List<CatalogPlace> candidates = new ArrayList<>();
-        List<String> seen = new ArrayList<>();
+    /** Не более шести поисков, без повторов; ошибка источника прекращает поиск. */
+    private List<CatalogPlace> findCandidates(Long jobId, RouteGenerationRequest request) {
+        switchService.requireEnabled(ServiceSwitch.Service.PLACES);
+        Map<String, CatalogPlace> candidates = new LinkedHashMap<>();
         for (String interest : queryPhrases(request)) {
             checkCurrent(jobId);
             switchService.requireEnabled(ServiceSwitch.Service.PLACES);
-            try {
-                List<CatalogPlace> found = catalogClient.search(interest, request.latitude(), request.longitude());
-                for (CatalogPlace place : found) {
-                    if (place.externalId() == null) continue;
-                    if (seen.contains(place.externalId())) continue;
-                    seen.add(place.externalId());
-                    candidates.add(place);
-                }
-            } catch (ExternalServiceException e) {
-                log.warn("SERVER_RULES: поиск по фразе «{}» не удался: {}", interest, e.getMessage());
+            for (CatalogPlace source : catalogClient.search(interest, request.latitude(), request.longitude())) {
+                CatalogPlace place = CatalogCandidates.normalize(source);
+                if (place == null || serverRulesBuilder.haversineKm(request.latitude(), request.longitude(),
+                        place.latitude(), place.longitude()) > candidateRadiusKm) continue;
+                candidates.putIfAbsent(place.externalId(), place);
+                if (candidates.size() >= CatalogCandidates.MAX_CANDIDATES) break;
             }
+            if (candidates.size() >= CatalogCandidates.MAX_CANDIDATES) break;
         }
-        if (candidates.isEmpty()) {
-            // ГТ-065: при отсутствии разрешённого источника мест генерация останавливается
-            throw new ExternalServiceException("NO_CANDIDATES: подходящие места не найдены");
-        }
-        return serverRulesBuilder.build(request, candidates);
+        if (candidates.isEmpty()) throw new ExternalServiceException("NO_CANDIDATES: подходящие места 2ГИС не найдены");
+        return List.copyOf(candidates.values());
     }
 
     private void checkCurrent(Long jobId) {
@@ -158,26 +167,29 @@ public class AiJobRunner {
         if (!switchService.isEnabled(ServiceSwitch.Service.WEATHER)) return null;
         try {
             return weatherClient.getForecast(request.latitude(), request.longitude(), request.startDate(), request.endDate());
+        } catch (AccountAccessException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Погода для поездки {} недоступна", request.tripId());
             return null;
         }
     }
 
-    /** Фразы поиска по интересам поездки (ГТ-044, ГТ-005: не более 6 фраз на группу дней). */
+    /** Фразы поиска по интересам поездки: текущий предел шесть фраз на задачу. */
     private List<String> queryPhrases(RouteGenerationRequest request) {
-        List<String> phrases = new ArrayList<>();
+        Set<String> phrases = new LinkedHashSet<>();
         if (request.interests() != null) {
             for (String interest : request.interests()) {
                 if (interest != null && !interest.isBlank()) {
-                    phrases.add(interest.trim());
+                    String phrase = interest.trim().toLowerCase(java.util.Locale.ROOT);
+                    phrases.add(phrase.substring(0, Math.min(phrase.length(), 100)));
                 }
                 if (phrases.size() >= 6) break;
             }
         }
         if (phrases.isEmpty()) {
-            phrases.add("достопримечательности");
+            phrases.addAll(List.of("достопримечательности", "музеи", "парки"));
         }
-        return phrases;
+        return List.copyOf(phrases);
     }
 }

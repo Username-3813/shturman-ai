@@ -20,7 +20,8 @@ public record AiRouteResponse(List<Day> days, List<String> warnings) {
             BigDecimal costEstimate,
             String description,
             Double confidence,
-            Transport transportFromPrevious
+            Transport transportFromPrevious,
+            String dgisId
     ) {
     }
 

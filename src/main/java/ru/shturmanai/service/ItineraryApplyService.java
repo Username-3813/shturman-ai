@@ -12,21 +12,19 @@ import ru.shturmanai.entity.Trip;
 import ru.shturmanai.entity.TripStatus;
 import ru.shturmanai.entity.ServiceSwitch;
 import ru.shturmanai.exception.RouteChangedException;
-import ru.shturmanai.integration.geocoding.GeocodingClient;
-import ru.shturmanai.integration.geocoding.GeocodeResult;
+import ru.shturmanai.ai.CatalogCandidates;
+import ru.shturmanai.integration.catalog.CatalogPlace;
+import ru.shturmanai.ai.AiResponseException;
 import ru.shturmanai.integration.weather.WeatherForecast;
 import ru.shturmanai.repository.AiGenerationJobRepository;
 import ru.shturmanai.repository.DayPlanRepository;
 import ru.shturmanai.repository.DayWeatherRepository;
 import ru.shturmanai.repository.RoutePointRepository;
 import ru.shturmanai.repository.TripRepository;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -34,12 +32,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 
 @Service
 public class ItineraryApplyService {
 
-    private static final Logger log = LoggerFactory.getLogger(ItineraryApplyService.class);
     private static final int MAX_MESSAGE_LENGTH = 2000;
 
     private final AiGenerationJobRepository jobRepository;
@@ -49,7 +47,6 @@ public class ItineraryApplyService {
     private final DayWeatherRepository dayWeatherRepository;
     private final AiRouteValidator validator;
     private final BudgetRecalculator budgetRecalculator;
-    private final GeocodingClient geocodingClient;
     private final JsonMapper jsonMapper;
     private final AiJobService jobService;
     private final SwitchService switchService;
@@ -61,7 +58,6 @@ public class ItineraryApplyService {
                                 DayWeatherRepository dayWeatherRepository,
                                 AiRouteValidator validator,
                                 BudgetRecalculator budgetRecalculator,
-                                GeocodingClient geocodingClient,
                                 JsonMapper jsonMapper,
                                 AiJobService jobService,
                                 SwitchService switchService) {
@@ -72,30 +68,26 @@ public class ItineraryApplyService {
         this.dayWeatherRepository = dayWeatherRepository;
         this.validator = validator;
         this.budgetRecalculator = budgetRecalculator;
-        this.geocodingClient = geocodingClient;
         this.jsonMapper = jsonMapper;
         this.jobService = jobService;
         this.switchService = switchService;
     }
 
     public record PreparedRoute(AiRouteValidator.ValidatedRoute route,
-                                Map<AiRouteValidator.ValidPoint, BigDecimal[]> coordinates) { }
-
-    /** Валидация и прежнее уточнение координат выполняются без транзакции записи. */
-    public PreparedRoute prepare(Long jobId, String rawResponse, RouteGenerationRequest request) {
-        AiRouteValidator.ValidatedRoute route = validator.validate(rawResponse, request);
-        Map<AiRouteValidator.ValidPoint, BigDecimal[]> coordinates = new HashMap<>();
-        for (var day : route.days()) {
-            for (var point : day.points()) {
-                jobService.requireCurrent(jobId);
-                switchService.requireEnabled(ServiceSwitch.Service.GENERATION);
-                if (switchService.isEnabled(ServiceSwitch.Service.GEOCODER)) {
-                    BigDecimal[] real = geocodePoint(point, request.city());
-                    if (real != null) coordinates.put(point, real);
-                }
-            }
+                                Map<String, CatalogPlace> candidates, LocalDateTime verifiedAt) {
+        public PreparedRoute {
+            candidates = Map.copyOf(candidates);
         }
-        return new PreparedRoute(route, coordinates);
+    }
+
+    /** Проверяем серверный план по тому же снимку каталога. Повторный геокодинг не нужен. */
+    public PreparedRoute prepare(Long jobId, String rawResponse, RouteGenerationRequest request,
+                                 List<CatalogPlace> candidates) {
+        jobService.requireCurrent(jobId);
+        switchService.requireEnabled(ServiceSwitch.Service.GENERATION);
+        var index = CatalogCandidates.index(candidates);
+        var route = validator.validateCatalog(rawResponse, request, index);
+        return new PreparedRoute(route, index, LocalDateTime.now(ZoneOffset.UTC));
     }
 
     /**
@@ -137,6 +129,17 @@ public class ItineraryApplyService {
 
         AiRouteValidator.ValidatedRoute route = prepared.route();
 
+        // Дополнительная проверка перед удалением текущего маршрута.
+        Set<String> seen = new HashSet<>();
+        for (var day : route.days()) {
+            for (var point : day.points()) {
+                if (point.dgisId() == null || !prepared.candidates().containsKey(point.dgisId())
+                        || !seen.add(point.dgisId()) || prepared.verifiedAt() == null)
+                    throw new AiResponseException("INVALID_CATALOG_ROUTE: отсутствует подтверждение объекта");
+            }
+        }
+        if (seen.isEmpty()) throw new AiResponseException("NO_SCHEDULABLE_PLACES");
+
         dayPlanRepository.deleteAllForTrip(trip.getId());
         dayWeatherRepository.deleteAllForTrip(trip.getId());
         saveWeatherSnapshot(trip.getId(), request.weather());
@@ -156,34 +159,27 @@ public class ItineraryApplyService {
                 RoutePoint point = new RoutePoint();
                 point.setDayPlanId(savedDay.getId());
                 point.setType(validPoint.type());
-                point.setName(validPoint.name());
+                CatalogPlace catalog = prepared.candidates().get(validPoint.dgisId());
+                point.setName(catalog.name());
                 point.setDescription(validPoint.description());
-                point.setAddress(validPoint.address());
-                // Источник стоимости и валюта обязательны (8.2, ФТ-007, КА-025)
+                point.setAddress(catalog.address());
+                point.setDgisId(catalog.externalId());
+                point.setCatalogVerifiedAt(prepared.verifiedAt());
                 point.setCostSource(ru.shturmanai.entity.CostSource.ESTIMATE);
                 point.setCurrency(trip.getCurrency());
-                // Результат геокодирования получен до транзакции записи.
-                BigDecimal[] realCoords = prepared.coordinates().get(validPoint);
-                if (realCoords != null) {
-                    point.setLatitude(realCoords[0]);
-                    point.setLongitude(realCoords[1]);
-                } else {
-                    point.setLatitude(validPoint.latitude());
-                    point.setLongitude(validPoint.longitude());
-                }
+                point.setLatitude(catalog.latitude());
+                point.setLongitude(catalog.longitude());
                 point.setStartTime(validPoint.start());
                 point.setEndTime(validPoint.end());
                 point.setDurationMinutes(validPoint.durationMinutes());
-                point.setCostEstimate(validPoint.cost());
+                point.setCostEstimate(null);
                 if (validPoint.transportFromPrevious() != null) {
                     point.setTransportMode(validPoint.transportFromPrevious().mode());
                     point.setTransportMinutes(validPoint.transportFromPrevious().minutes());
-                    point.setTransportCost(validPoint.transportFromPrevious().cost());
+                    point.setTransportCost(null);
                     point.setTransportNote(validPoint.transportFromPrevious().note());
                     // Переезд в резервном режиме — оценка по расстоянию (ГТ-052)
-                    point.setTransportCostSource(selectionMode == ru.shturmanai.entity.SelectionMode.SERVER_RULES
-                            ? ru.shturmanai.entity.CostSource.ESTIMATE
-                            : ru.shturmanai.entity.CostSource.ESTIMATE);
+                    point.setTransportCostSource(null);
                 }
                 point.setOrderIndex(orderIndex++);
                 point.setSource(selectionMode == ru.shturmanai.entity.SelectionMode.SERVER_RULES
@@ -200,9 +196,6 @@ public class ItineraryApplyService {
         budgetRecalculator.recalculate(trip.getId(), false);
         boolean partial = !route.problems().isEmpty();
         List<String> warnings = new ArrayList<>(route.warnings());
-        if (selectionMode == ru.shturmanai.entity.SelectionMode.SERVER_RULES) {
-            warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети (ГТ-065)");
-        }
         if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
         jobService.completeResultReservation(job);
         job.setStatus(partial ? AiJobStatus.PARTIAL : AiJobStatus.SUCCEEDED);
@@ -211,25 +204,6 @@ public class ItineraryApplyService {
         job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
 
         if (trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.READY);
-    }
-
-    /**
-     * Геокодирует адрес через настроенный клиент.
-     * Возвращает [latitude, longitude] или null, если адрес не найден.
-     */
-    private BigDecimal[] geocodePoint(AiRouteValidator.ValidPoint point, String city) {
-        String address = point.address();
-        if (address == null || address.isBlank()) {
-            return null;
-        }
-        try {
-            String fullAddress = address.contains(city) ? address : city + ", " + address;
-            GeocodeResult result = geocodingClient.geocodeAddress(fullAddress);
-            return new BigDecimal[]{result.latitude(), result.longitude()};
-        } catch (Exception e) {
-            log.warn("Не удалось геокодировать адрес '{}': {}", address, e.getMessage());
-            return null;
-        }
     }
 
     private void saveWeatherSnapshot(Long tripId, WeatherForecast weather) {
