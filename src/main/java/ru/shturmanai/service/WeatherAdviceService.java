@@ -128,16 +128,18 @@ public class WeatherAdviceService {
         List<WeatherAdviceResponse.DayAdviceResponse> days = new ArrayList<>();
         for (LocalDate date = trip.getStartDate(); !date.isAfter(trip.getEndDate()); date = date.plusDays(1)) {
             final LocalDate current = date;
-            WeatherAdviceResult.DayAdvice advice = result.days().stream()
+            boolean hasForecast = forecast.days().stream().anyMatch(d -> current.equals(d.date()));
+            WeatherAdviceResult.DayAdvice advice = hasForecast ? result.days().stream()
                     .filter(d -> current.toString().equals(d.date()))
                     .findFirst()
-                    .orElse(new WeatherAdviceResult.DayAdvice(current.toString(), "OK", "Погода не мешает плану на этот день"));
+                    .orElse(new WeatherAdviceResult.DayAdvice(current.toString(), "WATCH", "Нет оценки для этого дня"))
+                    : new WeatherAdviceResult.DayAdvice(current.toString(), "WATCH", "Нет прогноза для этого дня");
             days.add(new WeatherAdviceResponse.DayAdviceResponse(current.toString(), advice.verdict(), advice.advice()));
         }
 
         WeatherAdvice stored = weatherAdviceRepository.findFirstByTripIdOrderByIdDesc(tripId).orElse(null);
         String payload = jsonMapper.writeValueAsString(Map.of(
-                "days", result.days(),
+                "days", days,
                 "general", result.general() == null ? "" : result.general()));
         if (stored == null) {
             stored = weatherAdviceRepository.save(new WeatherAdvice(tripId, payload));

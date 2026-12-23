@@ -82,8 +82,19 @@ public class OpenMeteoWeatherClient implements WeatherClient {
     @Override
     public WeatherForecast getForecast(BigDecimal latitude, BigDecimal longitude,
                                         LocalDate startDate, LocalDate endDate) {
+        return getForecastInternal(latitude, longitude, startDate, endDate, "auto", LocalDate.now());
+    }
+
+    @Override
+    public WeatherForecast getLocalForecast(BigDecimal latitude, BigDecimal longitude,
+                                            LocalDate startDate, LocalDate endDate, String timezone) {
+        var zone = java.time.ZoneId.of(timezone);
+        return getForecastInternal(latitude, longitude, startDate, endDate, zone.getId(), LocalDate.now(zone));
+    }
+
+    private WeatherForecast getForecastInternal(BigDecimal latitude, BigDecimal longitude,
+                                                LocalDate startDate, LocalDate endDate, String timezone, LocalDate today) {
         if (startDate == null || endDate == null || endDate.isBefore(startDate)) return null;
-        LocalDate today = LocalDate.now();
         if (endDate.isBefore(today)) return null;
 
         LocalDate lastAvailable = today.plusDays(MAX_FORECAST_DAYS - 1);
@@ -95,24 +106,26 @@ public class OpenMeteoWeatherClient implements WeatherClient {
         LocalDate effectiveStart = startDate.isBefore(today) ? today : startDate;
         LocalDate effectiveEnd = endDate.isAfter(lastAvailable) ? lastAvailable : endDate;
 
-        String body = request(latitude, longitude, effectiveStart, effectiveEnd);
+        String body = request(latitude, longitude, effectiveStart, effectiveEnd, timezone);
         return parse(body, effectiveStart, effectiveEnd);
     }
 
-    private String request(BigDecimal lat, BigDecimal lon, LocalDate start, LocalDate end) {
+    private String request(BigDecimal lat, BigDecimal lon, LocalDate start, LocalDate end, String timezone) {
         log.info("Open-Meteo: lat={}, lon={}, {} .. {}", lat, lon, start, end);
         try {
             return callGate.execute(ProviderOperation.WEATHER_FORECAST, () -> restClient.get()
-                    .uri(uriBuilder -> uriBuilder
-                            .path("/v1/forecast")
+                    .uri(uriBuilder -> {
+                        if (!"auto".equals(timezone))
+                            uriBuilder.queryParam("hourly", "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,weather_code");
+                        return uriBuilder.path("/v1/forecast")
                             .queryParam("latitude", lat.setScale(4, RoundingMode.HALF_UP))
                             .queryParam("longitude", lon.setScale(4, RoundingMode.HALF_UP))
                             .queryParam("daily", "temperature_2m_max,temperature_2m_min,precipitation_sum,"
                                     + "precipitation_probability_max,wind_speed_10m_max,weather_code")
-                            .queryParam("timezone", "auto")
+                            .queryParam("timezone", timezone)
                             .queryParam("start_date", start.toString())
                             .queryParam("end_date", end.toString())
-                            .build())
+                            .build(); })
                     .retrieve()
                     .body(String.class));
         } catch (RestClientResponseException e) {
@@ -140,7 +153,7 @@ public class OpenMeteoWeatherClient implements WeatherClient {
         JsonNode daily = root.path("daily");
         JsonNode times = daily.path("time");
         if (!times.isArray() || times.isEmpty()) {
-            return new WeatherForecast("Open-Meteo", startDate, endDate, List.of());
+            return new WeatherForecast("Open-Meteo", startDate, endDate, List.of(), root.path("timezone").asString(null), parseHours(root.path("hourly"), startDate, endDate));
         }
 
         JsonNode tempMin = daily.path("temperature_2m_min");
@@ -166,7 +179,26 @@ public class OpenMeteoWeatherClient implements WeatherClient {
                     describe(code)
             ));
         }
-        return new WeatherForecast("Open-Meteo", startDate, endDate, days);
+        return new WeatherForecast("Open-Meteo", startDate, endDate, days, root.path("timezone").asString(null), parseHours(root.path("hourly"), startDate, endDate));
+    }
+
+    private List<WeatherForecast.HourForecast> parseHours(JsonNode hourly, LocalDate start, LocalDate end) {
+        var times = hourly.path("time");
+        if (!times.isArray() || times.size() > 400) return List.of();
+        var result = new java.util.LinkedHashMap<java.time.LocalDateTime, WeatherForecast.HourForecast>();
+        for (int i = 0; i < times.size(); i++) {
+            java.time.LocalDateTime time;
+            try { time = java.time.LocalDateTime.parse(times.path(i).asString()); }
+            catch (RuntimeException e) { continue; }
+            if (time.getMinute() != 0 || time.getSecond() != 0 || time.getNano() != 0
+                    || time.toLocalDate().isBefore(start) || time.toLocalDate().isAfter(end)) continue;
+            var hour = new WeatherForecast.HourForecast(time, readDecimal(hourly.path("temperature_2m"), i),
+                    readDecimal(hourly.path("precipitation"), i), readInt(hourly.path("precipitation_probability"), i),
+                    readDecimal(hourly.path("wind_speed_10m"), i), readInt(hourly.path("weather_code"), i));
+            // Дубликат часа (например, переход летнего времени) не считаем однозначным прогнозом.
+            if (result.putIfAbsent(time, hour) != null) return List.of();
+        }
+        return List.copyOf(result.values());
     }
 
     private String describe(Integer code) {
@@ -176,13 +208,13 @@ public class OpenMeteoWeatherClient implements WeatherClient {
 
     private BigDecimal readDecimal(JsonNode array, int index) {
         JsonNode node = array.path(index);
-        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isNumber() || !Double.isFinite(node.asDouble())) return null;
         return BigDecimal.valueOf(node.asDouble()).setScale(1, RoundingMode.HALF_UP);
     }
 
     private Integer readInt(JsonNode array, int index) {
         JsonNode node = array.path(index);
-        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isIntegralNumber()) return null;
         return node.asInt();
     }
 }

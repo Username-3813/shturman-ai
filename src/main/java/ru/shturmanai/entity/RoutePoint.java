@@ -66,6 +66,13 @@ public class RoutePoint {
     private boolean requiredPlace;
     @Column(name = "visited", nullable = false)
     private boolean visited;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private PlaceExposure exposure = PlaceExposure.UNKNOWN;
+
+    public PlaceExposure getExposure() { return exposure; }
+    public void setExposure(PlaceExposure value) { exposure = value == null ? PlaceExposure.UNKNOWN : value; }
+
     @Column(nullable = false)
     private boolean pinned;
     @Column(name = "manual_transport", nullable = false)

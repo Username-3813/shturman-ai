@@ -126,4 +126,29 @@ class OpenMeteoWeatherClientTest {
         assertThat(days).hasSize(1);
         assertThat(days.get(0).date()).isEqualTo(LocalDate.of(2026, 7, 10));
     }
+    @Test
+    void parsesHourlyWithExplicitLocalTimezoneAndMissingValues() {
+        WeatherForecast forecast = client.parse("""
+                {"timezone":"Europe/Moscow","hourly":{
+                    "time":["2027-05-10T10:00","2027-05-10T11:00","2027-05-11T00:00"],
+                    "temperature_2m":[18,19,20],"precipitation":[0,3,1],
+                    "precipitation_probability":[null,90,50],"wind_speed_10m":[12,42,10],
+                    "weather_code":[0,95,1]}}
+                """,LocalDate.of(2027,5,10),LocalDate.of(2027,5,10));
+        assertThat(forecast.timezone()).isEqualTo("Europe/Moscow");
+        assertThat(forecast.hours()).hasSize(2);
+        assertThat(forecast.hours().getFirst().precipitationProb()).isNull();
+        assertThat(forecast.hours().getLast().time()).isEqualTo(java.time.LocalDateTime.of(2027,5,10,11,0));
+        assertThat(forecast.hours().getLast().weatherCode()).isEqualTo(95);
+        assertThat(forecast.hours().getLast().precipitation()).isEqualByComparingTo(new BigDecimal("3"));
+    }
+
+    @Test
+    void ambiguousLocalHourIsNotUsed() {
+        WeatherForecast forecast=client.parse("""
+                {"timezone":"Europe/Moscow","hourly":{"time":["2027-05-10T10:00","2027-05-10T10:00"]}}
+                """,LocalDate.of(2027,5,10),LocalDate.of(2027,5,10));
+        assertThat(forecast.hours()).isEmpty();
+    }
+
 }

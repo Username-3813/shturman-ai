@@ -36,7 +36,8 @@ public record PointResponse(
         boolean visited,
         @Schema(description = "Интервал посещения сверялся с расписанием 2ГИС в момент планирования") boolean openingHoursChecked,
         boolean pinned,
-        boolean manualTransport
+        boolean manualTransport,
+        String exposure
 ) {
     public static PointResponse from(RoutePoint point) {
         return new PointResponse(
@@ -60,7 +61,7 @@ public record PointResponse(
                 point.getUpdatedAt().toInstant(ZoneOffset.UTC),
                 point.getVersion(), point.getDgisId(),
                 point.getCatalogVerifiedAt() == null ? null : point.getCatalogVerifiedAt().toInstant(ZoneOffset.UTC),
-                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(), point.isPinned(), point.isManualTransport());
+                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(), point.isPinned(), point.isManualTransport(), point.getExposure().name());
     }
 
     @Schema(description = "Переезд от предыдущей точки маршрута")

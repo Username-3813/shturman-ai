@@ -30,8 +30,9 @@ public record RouteGenerationRequest(
         if (constraints == null) constraints = PlanningConstraints.DEFAULT;
     }
 
-    public record PartialScope(List<Long> dayIds) {
+    public record PartialScope(List<Long> dayIds, ApprovedWeatherRebuild approvedWeather) {
         public PartialScope { dayIds = List.copyOf(dayIds); }
+        public PartialScope(List<Long> dayIds) { this(dayIds, null); }
     }
 
     public RouteGenerationRequest(Long tripId, String city, BigDecimal latitude, BigDecimal longitude,
@@ -50,6 +51,12 @@ public record RouteGenerationRequest(
                                   WeatherForecast weather, PlanningConstraints constraints) {
         this(tripId, city, latitude, longitude, timezone, startDate, endDate, budget, peopleCount,
                 adultsCount, childrenCount, currency, interests, preferences, regenerate, weather, constraints, null);
+    }
+
+    public RouteGenerationRequest withPartial(PartialScope scope) {
+        return new RouteGenerationRequest(tripId, city, latitude, longitude, timezone, startDate, endDate,
+                budget, peopleCount, adultsCount, childrenCount, currency, interests, preferences, regenerate,
+                weather, constraints, scope);
     }
 
     public RouteGenerationRequest withWeather(WeatherForecast forecast) {

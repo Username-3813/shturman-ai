@@ -194,6 +194,7 @@ public class ItineraryApplyService {
                 point.setName(catalog.name());
                 point.setDescription(validPoint.description());
                 point.setAddress(catalog.address());
+                point.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(catalog));
                 point.setDgisId(catalog.externalId());
                 point.setCatalogVerifiedAt(prepared.verifiedAt());
                 point.setCostSource(ru.shturmanai.entity.CostSource.ESTIMATE);
@@ -277,6 +278,20 @@ public class ItineraryApplyService {
         if (days.size() != request.partial().dayIds().size())
             throw new RouteChangedException("ROUTE_CHANGED: выбранные дни изменились");
 
+        var approved = request.partial().approvedWeather();
+        java.util.Map<Long, ru.shturmanai.ai.ApprovedWeatherRebuild.Replacement> exact = new java.util.HashMap<>();
+        if (approved != null) {
+            if (!approved.expiresAt().isAfter(java.time.Instant.now()) || approved.replacements().isEmpty())
+                throw new AiResponseException("WEATHER_PREVIEW_EXPIRED");
+            for (var replacement : approved.replacements()) {
+                if (!request.partial().dayIds().contains(replacement.dayId())
+                        || exact.putIfAbsent(replacement.pointId(), replacement) != null
+                        || ru.shturmanai.ai.PlaceExposureClassifier.classify(replacement.place()) != ru.shturmanai.entity.PlaceExposure.INDOOR)
+                    throw new AiResponseException("INVALID_WEATHER_PREVIEW");
+            }
+            // Игнорируем переданный список: точные кандидаты берём только из принятой задачи.
+            candidates = approved.replacements().stream().map(ru.shturmanai.ai.ApprovedWeatherRebuild.Replacement::place).toList();
+        }
         var index = CatalogCandidates.index(candidates);
         if (index.isEmpty()) throw new AiResponseException("NO_CANDIDATES");
         Set<String> used = new HashSet<>(routePointRepository.findExistingIds(tripId, index.keySet()));
@@ -290,14 +305,30 @@ public class ItineraryApplyService {
         int skipped = 0;
         for (DayPlan day : days) {
             var ordered = routePointRepository.findByDayPlanIdOrderByOrderIndex(day.getId());
-            var visits = planner.planDay(request, day.getDate(), ordered, List.copyOf(index.values()), used, now);
+            var targets = new java.util.HashMap<Long,String>();
+            if (approved != null) for (var r : exact.values()) {
+                if (r.dayId().equals(day.getId())) targets.put(r.pointId(), r.place().externalId());
+            }
+            var visits = approved == null
+                    ? planner.planDay(request, day.getDate(), ordered, List.copyOf(index.values()), used, now)
+                    : planner.planDay(request, day.getDate(), ordered, List.copyOf(index.values()), used, now, targets.keySet(), targets);
             int changedDay = 0;
             for (var visit : visits) {
                 RoutePoint point = visit.original();
                 CatalogPlace place = visit.replacement();
                 if (place != null) {
+                    if (approved != null) {
+                        var expected = exact.get(point.getId());
+                        if (expected == null || !expected.dayId().equals(day.getId())
+                                || !expected.previousDgisId().equals(point.getDgisId())
+                                || !expected.place().externalId().equals(place.externalId())
+                                || !expected.start().equals(visit.start()) || !expected.end().equals(visit.end())
+                                || !ru.shturmanai.integration.catalog.CatalogOpeningHours.known(place.openingHours(), day.getDate()))
+                            throw new RouteChangedException("ROUTE_CHANGED: подтверждённая замена больше недоступна");
+                    }
                     changes.add(Map.of("dayId", day.getId(), "pointId", point.getId(),
                             "oldDgisId", point.getDgisId(), "newDgisId", place.externalId()));
+                    point.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(place));
                     point.setDgisId(place.externalId());
                     point.setCatalogVerifiedAt(verifiedAt);
                     point.setName(place.name());
@@ -333,6 +364,8 @@ public class ItineraryApplyService {
                 warnings.add("DAY_PARTIALLY_REBUILT: " + day.getDate() + " — заменено " + changedDay + " из " + ordered.size());
             }
         }
+        if (approved != null && (changes.size() != exact.size() || !approved.expiresAt().isAfter(java.time.Instant.now())))
+            throw new RouteChangedException("ROUTE_CHANGED: не все подтверждённые замены остаются допустимыми");
         if (changes.isEmpty()) throw new AiResponseException("NO_SAFE_REPLACEMENT: прежний маршрут сохранён");
         if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
         // DayPlan, расходы и погодные снимки не удаляются, точки остаются привязаны к прежним ID.
@@ -340,10 +373,13 @@ public class ItineraryApplyService {
         trip.touchRoute();
         budgetRecalculator.recalculate(tripId, false);
         if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
+        if (approved != null && !approved.expiresAt().isAfter(java.time.Instant.now()))
+            throw new RouteChangedException("WEATHER_PREVIEW_EXPIRED: требуется свежий прогноз");
         warnings.add("PARTIAL_REBUILD: изменено мест — " + changes.size());
         warnings.add("COST_UNKNOWN: цены новых посещений и переездов не подтверждены");
         warnings.add("TIME_ESTIMATED: новые переезды рассчитаны по расстоянию");
-        if (mode == ru.shturmanai.entity.SelectionMode.SERVER_RULES) warnings.add("AI_FALLBACK: серверный отбор");
+        if (approved != null) warnings.add("WEATHER_REBUILD: применён подтверждённый снимок без повторных вызовов");
+        else if (mode == ru.shturmanai.entity.SelectionMode.SERVER_RULES) warnings.add("AI_FALLBACK: серверный отбор");
         job.setRequestPayload(jsonMapper.writeValueAsString(request));
         job.setResponsePayload(jsonMapper.writeValueAsString(Map.of("changes", changes)));
         job.setSelectionMode(mode);

@@ -172,6 +172,12 @@ app:
   weather:
     connect-timeout-seconds: ${WEATHER_CONNECT_TIMEOUT_SECONDS}
     read-timeout-seconds: ${WEATHER_READ_TIMEOUT_SECONDS}
+    preview-valid-minutes: 360
+    rebuild-precipitation-mm: 1
+    rebuild-precipitation-probability: 70
+    rebuild-wind-kmh: 40
+    rebuild-cold-c: -15
+    rebuild-heat-c: 32
 
   export:
     dir: ${EXPORT_DIR}

@@ -56,6 +56,13 @@ public final class PartialRoutePlanner {
         return false;
     }
 
+    public static boolean canAttemptPoint(List<RoutePoint> ordered, Long pointId, LocalDate date, LocalDateTime now) {
+        if (!canAttempt(ordered,date,now)) return false;
+        for (int i=0;i<ordered.size();i++)
+            if (Objects.equals(pointId,ordered.get(i).getId())) return replaceable(ordered,i,date,now);
+        return false;
+    }
+
     private static boolean replaceable(List<RoutePoint> ordered, int i, LocalDate date, LocalDateTime now) {
         return !protectedVisit(ordered.get(i)) && !elapsed(ordered.get(i), date, now)
                 && (i + 1 == ordered.size() || !protectedIncoming(ordered.get(i + 1), date, now));
@@ -64,6 +71,13 @@ public final class PartialRoutePlanner {
     /** Кандидаты уникальны в поездке. Новое место занимает прежний слот или более короткую его часть. */
     public List<Visit> planDay(RouteGenerationRequest request, LocalDate date, List<RoutePoint> ordered,
                                List<CatalogPlace> candidates, Set<String> used, LocalDateTime now) {
+        return planDay(request, date, ordered, candidates, used, now, null, Map.of());
+    }
+
+    /** targets ограничивает затронутые точки; exact задаёт единственный одобренный ID для каждой. */
+    public List<Visit> planDay(RouteGenerationRequest request, LocalDate date, List<RoutePoint> ordered,
+                               List<CatalogPlace> candidates, Set<String> used, LocalDateTime now,
+                               Set<Long> targets, Map<Long,String> exact) {
         List<Visit> visits = new ArrayList<>(ordered.stream().map(Visit::of).toList());
         if (!canAttempt(ordered, date, now) || ordered.size() > ServerRulesRouteBuilder.policy(request).maxPointsPerDay())
             return visits;
@@ -71,11 +85,12 @@ public final class PartialRoutePlanner {
         if (!valid(request, date, visits)) return visits;
         var ranked = planner.rank(candidates, request);
         for (int i = 0; i < ordered.size(); i++) {
-            if (!replaceable(ordered, i, date, now)) continue;
+            if (!replaceable(ordered, i, date, now) || (targets != null && !targets.contains(ordered.get(i).getId()))) continue;
             Visit old = visits.get(i);
             for (var item : ranked) {
                 CatalogPlace place = item.place();
-                if (used.contains(place.externalId())) continue;
+                if (used.contains(place.externalId()) || (!exact.isEmpty()
+                        && !Objects.equals(exact.get(old.original().getId()), place.externalId()))) continue;
                 int duration = planner.durationOf(place);
                 int start = old.start().toSecondOfDay() / 60;
                 int end = start + duration;

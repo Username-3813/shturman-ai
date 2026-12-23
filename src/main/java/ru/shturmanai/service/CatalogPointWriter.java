@@ -72,6 +72,7 @@ public class CatalogPointWriter {
             point.setLatitude(verified.latitude());
             point.setLongitude(verified.longitude());
             point.setType(PlaceSearchService.mapType(verified.rubrics()));
+            point.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(verified));
             point.setDgisId(verified.externalId());
             point.setCatalogVerifiedAt(LocalDateTime.now(ZoneOffset.UTC));
         }
@@ -90,14 +91,15 @@ public class CatalogPointWriter {
         Trip trip = trips.lockOwnedEditable(userId, tripId);
         CatalogPointService.checkVersion(trip, request.expectedRouteVersion());
         RoutePoint point = point(tripId, pointId);
-        if (request.requiredPlace() == null && request.visited() == null && request.pinned() == null)
-            throw new BadRequestException("Укажи requiredPlace, visited или pinned");
+        if (request.requiredPlace() == null && request.visited() == null && request.pinned() == null && request.exposure() == null)
+            throw new BadRequestException("Укажи requiredPlace, visited, pinned или exposure");
         if ((request.requiredPlace() != null || request.visited() != null)
                 && (point.getDgisId() == null || point.getCatalogVerifiedAt() == null))
             throw new BadRequestException("Сначала требуется подтверждённый объект 2ГИС");
         if (request.requiredPlace() != null) point.setRequiredPlace(request.requiredPlace());
         if (request.visited() != null) point.setVisited(request.visited());
         if (request.pinned() != null) point.setPinned(request.pinned());
+        if (request.exposure() != null) point.setExposure(request.exposure());
         trip.touchRoute();
         return PointResponse.from(points.saveAndFlush(point));
     }
@@ -174,6 +176,7 @@ public class CatalogPointWriter {
         }
         if (totalWalk > prefs.maxDailyWalkingKm()) throw new ConflictException("Замена превысит лимит пеших переездов");
 
+        old.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(catalog));
         old.setDgisId(catalog.externalId());
         old.setCatalogVerifiedAt(LocalDateTime.now(ZoneOffset.UTC));
         old.setOpeningHoursChecked(CatalogOpeningHours.known(catalog.openingHours(), day.getDate()));

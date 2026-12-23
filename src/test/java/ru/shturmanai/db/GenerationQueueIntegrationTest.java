@@ -964,6 +964,241 @@ class GenerationQueueIntegrationTest {
         assertEquals(1, partialUsed(other, "MONTH", "PARTIAL_REBUILD"));
     }
 
+    private ru.shturmanai.service.WeatherRebuildService weatherRebuild(
+            ru.shturmanai.integration.weather.WeatherClient weather,
+            ru.shturmanai.integration.catalog.DgisCatalogClient catalog) {
+        return new ru.shturmanai.service.WeatherRebuildService(
+                app.getBean(ru.shturmanai.service.WeatherPreviewStore.class),app.getBean(ru.shturmanai.service.TripService.class),
+                weather,catalog,app.getBean(ru.shturmanai.service.auth.AccountRiskService.class),idempotency,
+                app.getBean(ru.shturmanai.service.SwitchService.class),app.getBean(ru.shturmanai.service.SettingsService.class),
+                app.getBean(ru.shturmanai.service.QueueGuard.class),jobs,app.getBean(tools.jackson.databind.json.JsonMapper.class),25);
+    }
+
+    private ru.shturmanai.integration.catalog.CatalogPlace weatherPlace(String id,String rubric,
+                                                                       ru.shturmanai.integration.catalog.CatalogOpeningHours hours) {
+        return new ru.shturmanai.integration.catalog.CatalogPlace(id,rubric+" "+id,"Адрес",
+                new java.math.BigDecimal("55.790000"),new java.math.BigDecimal("49.100000"),null,null,
+                List.of(rubric),List.of(),"branch",hours);
+    }
+
+    private LocalDate weatherTrip(long owner,long trip) {
+        var date=LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).plusDays(1);
+        jdbc.update("UPDATE trips SET start_date=?,end_date=? WHERE id=?",date,date.plusDays(1),trip);
+        applyCatalogJob(owner,enqueue(owner,trip,key()),List.of(weatherPlace("a-park","Парки",null),
+                weatherPlace("b-museum","Музеи",null)));
+        return date;
+    }
+
+    private ru.shturmanai.integration.weather.WeatherForecast rainyForecast(LocalDate day) {
+        var hours=new ArrayList<ru.shturmanai.integration.weather.WeatherForecast.HourForecast>();
+        for(int d=0;d<2;d++) for(int h=0;h<24;h++)
+            hours.add(new ru.shturmanai.integration.weather.WeatherForecast.HourForecast(day.plusDays(d).atTime(h,0),
+                    java.math.BigDecimal.valueOf(18),java.math.BigDecimal.valueOf(2),90,java.math.BigDecimal.valueOf(10),63));
+        return new ru.shturmanai.integration.weather.WeatherForecast("Open-Meteo",day,day.plusDays(1),List.of(),"Europe/Moscow",hours);
+    }
+
+    private ru.shturmanai.integration.catalog.CatalogPlace indoorWeatherAlternative(LocalDate day) {
+        return weatherPlace("new-library","Библиотеки",
+                new ru.shturmanai.integration.catalog.CatalogOpeningHours(Map.of(),Map.of(day,List.of(
+                        new ru.shturmanai.integration.catalog.CatalogOpeningHours.Interval(0,1440))),null,null));
+    }
+
+    @Test
+    void weatherPreviewIsReadOnlyAndConfirmedJobUsesExactlyStoredAlternativeWithoutProviderCalls() {
+        long owner=user(), trip=trip(owner);
+        LocalDate date=weatherTrip(owner,trip);
+        long version=routeVersion(trip);
+        long park=pointId(trip,"a-park"), museum=pointId(trip,"b-museum");
+        String before=pointSnapshot(park), unaffected=pointSnapshot(museum);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        var ai=org.mockito.Mockito.mock(ru.shturmanai.ai.AiClient.class);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.eq("Europe/Moscow")))
+                .thenReturn(rainyForecast(date));
+        org.mockito.Mockito.when(catalog.search(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(indoorWeatherAlternative(date)));
+        var service=weatherRebuild(weather,catalog);
+        var request=new ru.shturmanai.dto.request.WeatherRebuildRequest(version);
+        String previewKey=key();
+        var preview=service.preview(owner,trip,request,previewKey);
+        assertTrue(preview.forecastAvailable());
+        assertEquals(1,preview.risks().size());
+        assertEquals(park,preview.risks().getFirst().pointId());
+        assertEquals(1,preview.alternatives().size());
+        assertEquals("new-library",preview.alternatives().getFirst().dgisId());
+        assertEquals(before,pointSnapshot(park));
+        assertEquals(version,routeVersion(trip));
+        assertEquals(preview.previewId(),service.find(owner,trip).previewId());
+        assertEquals(preview.previewId(),service.preview(owner,trip,request,previewKey).previewId());
+        assertEquals(preview.previewId(),service.preview(owner,trip,request,key()).previewId());
+        assertEquals(1,counter(owner,"WEATHER_ADVICE"));
+        org.mockito.Mockito.verify(weather,org.mockito.Mockito.times(1)).getLocalForecast(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verify(catalog,org.mockito.Mockito.times(2)).search(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any());
+
+        String confirmKey=key();
+        var job=service.confirm(owner,trip,preview.previewId(),request,confirmKey);
+        assertEquals("PARTIAL",job.jobType());
+        assertEquals(before,pointSnapshot(park));
+        assertEquals(job.jobId(),service.confirm(owner,trip,preview.previewId(),request,confirmKey).jobId());
+        assertThrows(RouteChangedException.class,() -> service.confirm(owner,trip,preview.previewId(),request,key()));
+        assertEquals(1,partialUsed(owner,"DAY","PARTIAL_REBUILD"));
+        org.mockito.Mockito.clearInvocations(weather,catalog);
+        // Обычный worker, но mock-поставщики: любое повторное обращение обнаружится.
+        new ru.shturmanai.ai.AiJobRunner(jobs,app.getBean(ItineraryApplyService.class),ai,weather,catalog,
+                app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class),app.getBean(ru.shturmanai.service.SwitchService.class),
+                true,app.getBean(tools.jackson.databind.json.JsonMapper.class),25).runNext();
+        org.mockito.Mockito.verifyNoInteractions(weather,catalog,ai);
+        assertEquals(AiJobStatus.SUCCEEDED,jobs.getOwned(owner,job.jobId()).getStatus());
+        assertEquals("new-library",jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?",String.class,park));
+        assertEquals("INDOOR",jdbc.queryForObject("SELECT exposure FROM route_points WHERE id=?",String.class,park));
+        assertEquals(unaffected,pointSnapshot(museum));
+        assertEquals(1,results(owner));
+    }
+
+    @Test
+    void unavailableHourlyForecastDoesNotSearchPlacesOrPermitConfirmation() {
+        long owner=user(),trip=trip(owner);
+        weatherTrip(owner,trip);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        var service=weatherRebuild(weather,catalog);
+        var request=new ru.shturmanai.dto.request.WeatherRebuildRequest(routeVersion(trip));
+        var preview=service.preview(owner,trip,request,key());
+        assertFalse(preview.forecastAvailable());
+        assertTrue(preview.alternatives().isEmpty());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,
+                () -> service.confirm(owner,trip,preview.previewId(),request,key()));
+        org.mockito.Mockito.verifyNoInteractions(catalog);
+        assertEquals(0,partialUsed(owner,"DAY","PARTIAL_REBUILD"));
+    }
+
+    @Test
+    void weatherPreviewRejectsStaleVersionAndExpiredSnapshotBeforePartialQuota() {
+        long owner=user(),trip=trip(owner);
+        var date=weatherTrip(owner,trip);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(rainyForecast(date));
+        org.mockito.Mockito.when(catalog.search(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(indoorWeatherAlternative(date)));
+        var service=weatherRebuild(weather,catalog);
+        long version=routeVersion(trip);
+        var request=new ru.shturmanai.dto.request.WeatherRebuildRequest(version);
+        var preview=service.preview(owner,trip,request,key());
+        assertFalse(preview.alternatives().isEmpty());
+        jdbc.update("UPDATE weather_rebuild_previews SET claimed_at=now()-interval '2 hours',expires_at=now()-interval '1 hour' WHERE trip_id=?",trip);
+        assertThrows(RouteChangedException.class,() -> service.confirm(owner,trip,preview.previewId(),request,key()));
+        jdbc.update("UPDATE weather_rebuild_previews SET expires_at=now()+interval '1 hour' WHERE trip_id=?",trip);
+        jdbc.update("UPDATE trips SET version=version+1 WHERE id=?",trip);
+        assertThrows(RouteChangedException.class,() -> service.confirm(owner,trip,preview.previewId(),request,key()));
+        assertEquals(0,partialUsed(owner,"DAY","PARTIAL_REBUILD"));
+    }
+
+    @Test
+    void failedWeatherCheckRetainsAttemptAndRejectsNewKeyDuringCooldown() {
+        long owner=user(),trip=trip(owner);
+        weatherTrip(owner,trip);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenThrow(new ru.shturmanai.exception.ExternalServiceException("TEST_WEATHER_FAILURE"));
+        var service=weatherRebuild(weather,catalog);
+        var request=new ru.shturmanai.dto.request.WeatherRebuildRequest(routeVersion(trip));
+        String firstKey=key();
+        assertThrows(ru.shturmanai.exception.ExternalServiceException.class,() -> service.preview(owner,trip,request,firstKey));
+        assertThrows(IdempotencyException.class,() -> service.preview(owner,trip,request,firstKey));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,() -> service.preview(owner,trip,request,key()));
+        assertEquals("FAILED",jdbc.queryForObject("SELECT state FROM weather_rebuild_previews WHERE trip_id=?",String.class,trip));
+        assertEquals(1,counter(owner,"WEATHER_ADVICE"));
+        org.mockito.Mockito.verifyNoInteractions(catalog);
+        org.mockito.Mockito.verify(weather,org.mockito.Mockito.times(1)).getLocalForecast(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void concurrentWeatherPreviewKeysDoNotDuplicateProviderRequest() throws Exception {
+        long owner=user(),trip=trip(owner);
+        weatherTrip(owner,trip);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        var started=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString())).thenAnswer(invocation -> {
+            started.countDown();
+            if (!release.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+            return null;
+        });
+        var service=weatherRebuild(weather,catalog);
+        var request=new ru.shturmanai.dto.request.WeatherRebuildRequest(routeVersion(trip));
+        try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
+            var a=executor.submit(() -> service.preview(owner,trip,request,key()));
+            try {
+                assertTrue(started.await(10,TimeUnit.SECONDS));
+                assertThrows(ru.shturmanai.exception.ConflictException.class,() -> service.preview(owner,trip,request,key()));
+            } finally { release.countDown(); }
+            assertFalse(a.get(10,TimeUnit.SECONDS).forecastAvailable());
+        }
+        assertEquals(1,counter(owner,"WEATHER_ADVICE"));
+        org.mockito.Mockito.verify(weather,org.mockito.Mockito.times(1)).getLocalForecast(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verifyNoInteractions(catalog);
+    }
+
+    @Test
+    void queuedWeatherApprovalWithIncompatibleSecondChangeRollsBackFirstChange() {
+        long owner=user(),trip=trip(owner);
+        var date=LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).plusDays(1);
+        jdbc.update("UPDATE trips SET start_date=?,end_date=? WHERE id=?",date,date.plusDays(1),trip);
+        applyCatalogJob(owner,enqueue(owner,trip,key()),List.of(weatherPlace("a-park","Парки",null),weatherPlace("b-park","Парки",null)));
+        var days=dayIds(trip);
+        long first=pointsOfDay(days.getFirst()).getFirst(), second=pointsOfDay(days.getLast()).getFirst();
+        String oldFirst=pointSnapshot(first),oldSecond=pointSnapshot(second);
+        long version=routeVersion(trip);
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        var ai=org.mockito.Mockito.mock(ru.shturmanai.ai.AiClient.class);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(rainyForecast(date));
+        var allHours=new ru.shturmanai.integration.catalog.CatalogOpeningHours(Map.of(),Map.of(
+                date,List.of(new ru.shturmanai.integration.catalog.CatalogOpeningHours.Interval(0,1440)),
+                date.plusDays(1),List.of(new ru.shturmanai.integration.catalog.CatalogOpeningHours.Interval(0,1440))),null,null);
+        org.mockito.Mockito.when(catalog.search(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(weatherPlace("library1","Библиотеки",allHours),weatherPlace("library2","Библиотеки",allHours)));
+        var service=weatherRebuild(weather,catalog);
+        var request=new ru.shturmanai.dto.request.WeatherRebuildRequest(version);
+        var preview=service.preview(owner,trip,request,key());
+        assertEquals(2,preview.alternatives().size());
+        var job=service.confirm(owner,trip,preview.previewId(),request,key());
+        var json=app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var stored=json.readValue(jobs.getOwned(owner,job.jobId()).getRequestPayload(),ru.shturmanai.ai.RouteGenerationRequest.class);
+        var approved=stored.partial().approvedWeather();
+        var replacements=new ArrayList<>(approved.replacements());
+        var last=replacements.getLast();
+        // Имитируем несовместимость последнего интервала сохранённого снимка.
+        replacements.set(replacements.size()-1,new ru.shturmanai.ai.ApprovedWeatherRebuild.Replacement(
+                last.dayId(),last.pointId(),last.previousDgisId(),last.place(),last.start(),last.end().plusMinutes(1)));
+        var invalid=new ru.shturmanai.ai.ApprovedWeatherRebuild(approved.previewId(),approved.expiresAt(),replacements);
+        jdbc.update("UPDATE ai_generation_jobs SET request_payload=? WHERE id=?",json.writeValueAsString(stored.withPartial(
+                new ru.shturmanai.ai.RouteGenerationRequest.PartialScope(stored.partial().dayIds(),invalid))),job.jobId());
+        org.mockito.Mockito.clearInvocations(weather,catalog);
+        new ru.shturmanai.ai.AiJobRunner(jobs,app.getBean(ItineraryApplyService.class),ai,weather,catalog,
+                app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class),app.getBean(ru.shturmanai.service.SwitchService.class),
+                true,json,25).runNext();
+        org.mockito.Mockito.verifyNoInteractions(weather,catalog,ai);
+        assertEquals(AiJobStatus.FAILED,jobs.getOwned(owner,job.jobId()).getStatus());
+        assertEquals(oldFirst,pointSnapshot(first));
+        assertEquals(oldSecond,pointSnapshot(second));
+        assertEquals(version,routeVersion(trip));
+    }
+
     @Test
     void versionMismatchAndRunningDeletionRefundExactlyOnceWithoutRefundingAttempts() {
         long owner = user(), trip = trip(owner);

@@ -86,6 +86,15 @@ public class AiJobRunner {
         try {
             checkCurrent(jobId);
             RouteGenerationRequest request = jsonMapper.readValue(claim.payload(), RouteGenerationRequest.class);
+            if (request.partial() != null && request.partial().approvedWeather() != null) {
+                var approved = request.partial().approvedWeather();
+                if (!approved.expiresAt().isAfter(java.time.Instant.now()))
+                    throw new AiResponseException("WEATHER_PREVIEW_EXPIRED: требуется свежий прогноз");
+                // Подтверждение использует только сохранённый снимок, не вызывает ни одного поставщика.
+                applyService.applyPartial(jobId, SelectionMode.SERVER_RULES, null,
+                        approved.replacements().stream().map(ApprovedWeatherRebuild.Replacement::place).toList());
+                return;
+            }
             if (!fallbackEnabled) switchService.requireEnabled(ServiceSwitch.Service.AI);
             List<CatalogPlace> candidates = findCandidates(jobId, claim.userId(), request);
             request = request.withWeather(fetchWeather(request));
