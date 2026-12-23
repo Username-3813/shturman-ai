@@ -31,9 +31,10 @@ public class QuotaExceededException extends RuntimeException {
         String base = switch (type) {
             case FULL_GENERATION -> "Дневной лимит полных генераций исчерпан. Восстановление в " + reset + " UTC";
             case FULL_GENERATION_ATTEMPTS -> "Дневной лимит попыток полной генерации исчерпан. Восстановление в " + reset + " UTC";
-            case PARTIAL_REBUILD -> reserveAllowed
-                    ? "Лимит частичных перестроений и резерв исчерпаны. Восстановление в " + reset + " UTC"
-                    : "Дневной лимит частичных перестроений исчерпан. Восстановление в " + reset + " UTC";
+            case PARTIAL_REBUILD -> (reserveAllowed
+                    ? "Лимит частичных перестроений и резерв исчерпаны. Восстановление: "
+                    : "Лимит частичных перестроений исчерпан. Восстановление: ")
+                    + resetAtUtc.atZone(ZoneOffset.UTC).toLocalDate() + " " + reset + " UTC";
             case AI_CHAT -> reserveAllowed
                     ? "Лимит сообщений AI-чата и резерв исчерпаны. Восстановление в " + reset + " UTC"
                     : "Дневной лимит сообщений AI-чата исчерпан. Восстановление в " + reset + " UTC";

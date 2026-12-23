@@ -66,6 +66,16 @@ public class RoutePoint {
     private boolean requiredPlace;
     @Column(name = "visited", nullable = false)
     private boolean visited;
+    @Column(nullable = false)
+    private boolean pinned;
+    @Column(name = "manual_transport", nullable = false)
+    private boolean manualTransport;
+
+    public boolean isPinned() { return pinned; }
+    public void setPinned(boolean value) { pinned = value; }
+    public boolean isManualTransport() { return manualTransport; }
+    public void setManualTransport(boolean value) { manualTransport = value; }
+
     @Column(name = "opening_hours_checked", nullable = false)
     private boolean openingHoursChecked;
 

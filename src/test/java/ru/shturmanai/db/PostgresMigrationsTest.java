@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * Интеграционная проверка миграций Flyway на настоящем PostgreSQL (НФТ-032, этап 1 ТЗ 5.0).
- * Все миграции V1…V23 должны накатываться с нуля, повторный запуск идемпотентен,
+ * Все миграции V1…V24 должны накатываться с нуля, повторный запуск идемпотентен,
  * схема содержит ожидаемые таблицы и ограничения.
  */
 class PostgresMigrationsTest {
@@ -56,8 +56,8 @@ class PostgresMigrationsTest {
     void allMigrationsApplyOnFreshDatabase() {
         Flyway flyway = flyway("m_test_fresh");
         var result = flyway.migrate();
-        assertEquals(23, result.migrationsExecuted,
-                "Все 23 миграции должны примениться на чистой базе (V1…V23)");
+        assertEquals(24, result.migrationsExecuted,
+                "Все 24 миграции должны примениться на чистой базе (V1…V24)");
 
         // Повторный запуск ничего не применяет (идемпотентность применения)
         var rerun = flyway.migrate();
@@ -159,15 +159,17 @@ class PostgresMigrationsTest {
             st.execute("INSERT INTO day_plans(trip_id,day_number,date,created_at,updated_at) VALUES(1,1,'2027-05-10',NOW(),NOW())");
             st.execute("""
                     INSERT INTO route_points(day_plan_id,type,name,order_index,source,cost_source,currency,created_at,updated_at)
-                    VALUES(1,'ATTRACTION','Старая точка',1,'AI','ESTIMATE','RUB',NOW(),NOW())
+                    VALUES(1,'ATTRACTION','Старая точка',1,'AI','ESTIMATE','RUB',NOW(),NOW()),
+                          (1,'ATTRACTION','Ранее изменённая точка',2,'AI','ESTIMATE','RUB',NOW(),NOW())
                     """);
+            st.execute("UPDATE route_points SET version=1 WHERE order_index=2");
             st.execute("INSERT INTO trip_members(trip_id,user_id,role,created_at,created_by) VALUES(1,2,'PARTICIPANT',NOW(),1)");
             st.execute("""
                     INSERT INTO refresh_tokens(user_id,token_hash,expires_at,created_at,family_id,family_expires_at)
                     VALUES (1,repeat('a',64),NOW()+interval '1 day',NOW(),gen_random_uuid(),NOW()+interval '2 days')
                     """);
         }
-        assertEquals(3, flyway(schema).migrate().migrationsExecuted);
+        assertEquals(4, flyway(schema).migrate().migrationsExecuted);
         try (Connection c = postgres.getPostgresDatabase().getConnection(); Statement st = c.createStatement()) {
             st.execute("SET search_path TO " + schema);
             try (ResultSet rs = st.executeQuery("SELECT revoked FROM refresh_tokens WHERE user_id=1")) {
@@ -182,15 +184,22 @@ class PostgresMigrationsTest {
             org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class,
                     () -> st.execute("UPDATE route_points SET dgis_id='fake' WHERE id=1"));
             try (ResultSet rs = st.executeQuery("""
-                    SELECT required_place, visited, opening_hours_checked FROM route_points WHERE id=1
+                    SELECT required_place, visited, opening_hours_checked, pinned, manual_transport FROM route_points WHERE id=1
                     """)) {
                 assertTrue(rs.next());
                 assertFalse(rs.getBoolean(1));
                 assertFalse(rs.getBoolean(2));
                 assertFalse(rs.getBoolean(3));
+                assertFalse(rs.getBoolean(4));
+                assertFalse(rs.getBoolean(5));
             }
             org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class,
                     () -> st.execute("UPDATE route_points SET visited=TRUE WHERE id=1"));
+            try (ResultSet rs = st.executeQuery("SELECT pinned,manual_transport FROM route_points WHERE order_index=2")) {
+                assertTrue(rs.next());
+                assertTrue(rs.getBoolean(1));
+                assertTrue(rs.getBoolean(2));
+            }
             st.execute("INSERT INTO trip_members(trip_id,user_id,role,created_at,created_by) VALUES(1,3,'PARTICIPANT',NOW(),1)");
             try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM trip_members WHERE trip_id=1 AND role='PARTICIPANT'")) {
                 assertTrue(rs.next());

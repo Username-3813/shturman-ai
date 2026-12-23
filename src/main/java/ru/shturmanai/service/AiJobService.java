@@ -97,8 +97,9 @@ public class AiJobService {
         }
 
         var existingPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(tripId);
-        if (regenerate && existingPoints.stream().anyMatch(ru.shturmanai.entity.RoutePoint::isVisited))
-            throw new ConflictException("Полное перестроение удалило бы посещённые точки. Требуется отдельное изменение маршрута");
+        if (regenerate && existingPoints.stream().anyMatch(p -> p.isVisited() || p.isPinned() || p.isManualTransport()
+                || p.getSource() == ru.shturmanai.entity.PointSource.USER || p.getSource() == ru.shturmanai.entity.PointSource.EXTERNAL))
+            throw new ConflictException("Полное перестроение удалило бы защищённые точки. Используй частичное перестроение");
         var planning = request == null ? null : request.planning();
         var arrival = planning == null ? trip.getArrivalTime() : planning.arrivalTime();
         var departure = planning == null ? trip.getDepartureTime() : planning.departureTime();
@@ -114,7 +115,6 @@ public class AiJobService {
                 planning != null && Boolean.TRUE.equals(planning.allowRevisit()));
 
         // Этот endpoint заменяет весь маршрут, поэтому даже regenerate=true — FULL.
-        // Частичное перестроение будет отдельной операцией со своим набором дней.
         java.time.LocalDate reservedDay = quotaService.reserveFullGeneration(userId);
 
         Pace pace = trip.getPace() == null ? Pace.MODERATE : trip.getPace();
@@ -161,6 +161,57 @@ public class AiJobService {
         }
         job.setExpectedRouteVersion(trip.getVersion());
         return jobRepository.saveAndFlush(job);
+    }
+
+    @Transactional
+    public AiGenerationJob createPartialPending(Long userId, Long tripId, ru.shturmanai.dto.request.PartialRebuildRequest request) {
+        queueGuard.checkCapacity();
+        Trip trip = tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        tripService.getOwnedEditable(userId, tripId);
+        if (!userId.equals(trip.getOwnerId())) throw new ru.shturmanai.exception.ForbiddenException("Только владелец");
+        if (request == null || request.expectedRouteVersion() == null || request.dayIds() == null
+                || request.dayIds().isEmpty() || request.dayIds().size() > 14
+                || request.dayIds().stream().anyMatch(id -> id == null || id <= 0)
+                || new java.util.HashSet<>(request.dayIds()).size() != request.dayIds().size())
+            throw new BadRequestException("Укажи уникальные ID дней (1–14) и версию маршрута");
+        CatalogPointService.checkVersion(trip, request.expectedRouteVersion());
+        if (jobRepository.existsByTripIdAndStatusIn(tripId, ACTIVE))
+            throw new ConflictException("Генерация маршрута уже выполняется");
+        var today = java.time.LocalDateTime.now(java.time.ZoneId.of(trip.getCityTimezone()));
+        var allDays = dayPlanRepository.findByTripIdOrderByDayNumber(tripId);
+        var selected = allDays.stream().filter(d -> request.dayIds().contains(d.getId())).toList();
+        if (selected.size() != request.dayIds().size()) throw new NotFoundException("День маршрута не найден");
+        if (selected.stream().anyMatch(d -> d.getDate().isBefore(today.toLocalDate())
+                || d.getDate().isBefore(trip.getStartDate()) || d.getDate().isAfter(trip.getEndDate())))
+            throw new ConflictException("Нельзя перестраивать прошедшие дни или дни вне поездки");
+        if (selected.stream().noneMatch(d -> ru.shturmanai.ai.PartialRoutePlanner.canAttempt(
+                routePointRepository.findByDayPlanIdOrderByOrderIndex(d.getId()), d.getDate(), today)))
+            throw new ConflictException("Нет доступных для перестроения интервалов");
+        // Отдельная квота принятых частичных запусков. Не резерв результата FULL.
+        java.time.LocalDate utcDay = java.time.LocalDate.now(ZoneOffset.UTC);
+        boolean reserveAllowed = !utcDay.isBefore(trip.getStartDate()) && !utcDay.isAfter(trip.getEndDate());
+        quotaService.consumePartialRebuild(userId, reserveAllowed);
+        Pace pace = trip.getPace() == null ? Pace.MODERATE : trip.getPace();
+        RouteGenerationRequest aiRequest = new RouteGenerationRequest(tripId, trip.getCity(),
+                trip.getCityLatitude(), trip.getCityLongitude(), trip.getCityTimezone(),
+                trip.getStartDate(), trip.getEndDate(), trip.getBudget(), trip.getPeopleCount(),
+                trip.getAdultsCount(), trip.getChildrenCount(), trip.getCurrency(), trip.getInterests(),
+                new RoutePreferences(pace, trip.getChildrenCount() > 0, trip.getMaxDailyWalkingKm(),
+                        trip.getTransportPreference(), PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
+                true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false),
+                new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()));
+        AiGenerationJob job = new AiGenerationJob();
+        job.setTripId(tripId);
+        job.setStatus(AiJobStatus.PENDING);
+        job.setJobType(JobType.PARTIAL);
+        job.setExpectedRouteVersion(trip.getVersion());
+        job.setRequestPayload(jsonMapper.writeValueAsString(aiRequest));
+        return jobRepository.saveAndFlush(job);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> existingCatalogIds(Long tripId, java.util.Collection<String> candidateIds) {
+        return candidateIds.isEmpty() ? List.of() : routePointRepository.findExistingIds(tripId, candidateIds);
     }
 
     @Transactional(readOnly = true)
@@ -277,7 +328,7 @@ public class AiJobService {
         job.setErrorMessage(reason.length() > MAX_ERROR_LENGTH ? reason.substring(0, MAX_ERROR_LENGTH) : reason);
         if (rawResponse != null) job.setResponsePayload(rawResponse);
         job.setFinishedAt(now());
-        if (trip != null && trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
+        if (job.getJobType() == JobType.FULL && trip != null && trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
     }
 
     /** Вызывается под блокировкой строки job в транзакции завершения. */

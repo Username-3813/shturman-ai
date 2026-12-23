@@ -69,6 +69,7 @@ public class RoutePointService {
             throw new BadRequestException("Подсказка не длиннее 255 символов");
         }
         RoutePoint point = loadPoint(pointId, tripId);
+        point.setManualTransport(true);
         point.setTransportMode(request.mode());
         point.setTransportMinutes(request.minutes());
         point.setTransportCost(cost == null ? null : cost.setScale(2, RoundingMode.HALF_UP));
@@ -85,6 +86,7 @@ public class RoutePointService {
     public PointResponse clearTransport(Long userId, Long tripId, Long pointId) {
         var trip = tripService.lockOwnedEditable(userId, tripId);
         RoutePoint point = loadPoint(pointId, tripId);
+        point.setManualTransport(true);
         point.setTransportMode(null);
         point.setTransportMinutes(null);
         point.setTransportCost(null);

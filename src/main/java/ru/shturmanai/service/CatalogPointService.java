@@ -55,7 +55,8 @@ public class CatalogPointService {
     }
 
     static void checkReplaceable(RoutePoint point) {
-        if (point.isRequiredPlace() || point.isVisited())
-            throw new ConflictException("Обязательную или посещённую точку нельзя заменить");
+        if (point.isRequiredPlace() || point.isVisited() || point.isPinned() || point.isManualTransport()
+                || point.getTransportCost() != null)
+            throw new ConflictException("Защищённую точку или точку с ручным переездом нельзя заменить");
     }
 }

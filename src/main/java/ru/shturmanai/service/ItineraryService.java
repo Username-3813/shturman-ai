@@ -64,6 +64,20 @@ public class ItineraryService {
                 }).value();
     }
 
+    public GenerateJobResponse startPartialRebuild(Long userId, Long tripId,
+            ru.shturmanai.dto.request.PartialRebuildRequest request, String idempotencyKey) {
+        Trip trip = tripService.getOwned(userId, tripId);
+        if (!userId.equals(trip.getOwnerId())) throw new ForbiddenException("Перестроение доступно владельцу поездки");
+        risks.requireEligible(userId);
+        return idempotencyService.execute(userId, "POST:/trips/itinerary/rebuild", idempotencyKey,
+                new IdempotencyService.TargetRequest(tripId, request), GenerateJobResponse.class, 202,
+                () -> {
+                    switchService.requireEnabled(ServiceSwitch.Service.GENERATION);
+                    AiGenerationJob job = aiJobService.createPartialPending(userId, tripId, request);
+                    return GenerateJobResponse.from(job, aiJobService.warningsOf(job));
+                }).value();
+    }
+
     @Transactional(readOnly = true)
     public ItineraryResponse getItinerary(Long userId, Long tripId) {
         Trip trip = tripService.getOwned(userId, tripId);

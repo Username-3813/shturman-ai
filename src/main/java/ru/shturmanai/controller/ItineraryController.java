@@ -60,6 +60,18 @@ public class ItineraryController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(job);
     }
 
+    @PostMapping("/trips/{tripId}/itinerary/rebuild")
+    @Operation(summary = "Частичное перестроение выбранных дней",
+            description = "Сохраняет защищённые точки и исходные интервалы; требует версию маршрута и ключ идемпотентности")
+    public ResponseEntity<GenerateJobResponse> rebuild(
+            @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
+            @PathVariable Long tripId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @RequestBody ru.shturmanai.dto.request.PartialRebuildRequest request) {
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .body(itineraryService.startPartialRebuild(authUser.id(), tripId, request, idempotencyKey));
+    }
+
     @GetMapping("/itinerary/jobs/{jobId}")
     @Operation(summary = "Состояние задачи генерации",
             description = "Доступно только владельцу поездки. Чужая задача возвращает 404")

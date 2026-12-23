@@ -109,6 +109,8 @@ public class ItineraryApplyService {
 
         job.setResponsePayload(rawResponse);
         RouteGenerationRequest request = jsonMapper.readValue(job.getRequestPayload(), RouteGenerationRequest.class).withWeather(weather);
+        if (job.getJobType() != ru.shturmanai.entity.JobType.FULL || request.partial() != null)
+            throw new AiResponseException("INVALID_JOB_TYPE: полное применение недоступно для частичной задачи");
         job.setRequestPayload(jsonMapper.writeValueAsString(request));
         job.setSelectionMode(selectionMode);
 
@@ -142,7 +144,8 @@ public class ItineraryApplyService {
         if (!seen.containsAll(request.constraints().requiredIds()))
             throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED");
         var oldPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(trip.getId());
-        if (oldPoints.stream().anyMatch(RoutePoint::isVisited)
+        if (oldPoints.stream().anyMatch(p -> p.isVisited() || p.isPinned() || p.isManualTransport()
+                || p.getSource() == PointSource.USER || p.getSource() == PointSource.EXTERNAL)
                 || oldPoints.stream().anyMatch(p -> p.isRequiredPlace() && !seen.contains(p.getDgisId())))
             throw new RouteChangedException("ROUTE_CHANGED: посещённые или обязательные точки должны сохраниться");
         if (!request.constraints().allowRevisit()) {
@@ -242,6 +245,114 @@ public class ItineraryApplyService {
         if (trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.READY);
     }
 
+    /**
+     * Частичный результат строится и применяется под блокировкой версии поездки.
+     * Поставщики уже вызваны worker-ом; здесь только ограниченный снимок кандидатов и БД.
+     */
+    @Transactional
+    public void applyPartial(Long jobId, ru.shturmanai.entity.SelectionMode mode, WeatherForecast weather,
+                             List<CatalogPlace> candidates) {
+        Long tripId = jobRepository.findTripId(jobId).orElse(null);
+        if (tripId == null) return;
+        Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
+        AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
+        if (trip == null || job == null || job.getStatus() != AiJobStatus.RUNNING) return;
+        switchService.requireEnabled(ServiceSwitch.Service.GENERATION);
+        if (jobService.executionExpired(job)) { fail(job, trip, "JOB_TIMEOUT: истёк срок исполнения"); return; }
+        if (!trip.getStatus().isRouteEditable()
+                || !java.util.Objects.equals(job.getExpectedRouteVersion(), trip.getVersion())) {
+            fail(job, trip, "ROUTE_CHANGED: поездка изменилась во время перестроения");
+            return;
+        }
+        RouteGenerationRequest request = jsonMapper.readValue(job.getRequestPayload(), RouteGenerationRequest.class).withWeather(weather);
+        if (job.getJobType() != ru.shturmanai.entity.JobType.PARTIAL || request.partial() == null
+                || request.partial().dayIds().isEmpty() || request.partial().dayIds().size() > 14
+                || !java.util.Objects.equals(request.tripId(), tripId)
+                || !request.startDate().equals(trip.getStartDate()) || !request.endDate().equals(trip.getEndDate())
+                || !request.city().equals(trip.getCity()))
+            throw new AiResponseException("INVALID_PARTIAL_SCOPE");
+
+        var days = dayPlanRepository.findByTripIdOrderByDayNumber(tripId).stream()
+                .filter(d -> request.partial().dayIds().contains(d.getId())).toList();
+        if (days.size() != request.partial().dayIds().size())
+            throw new RouteChangedException("ROUTE_CHANGED: выбранные дни изменились");
+
+        var index = CatalogCandidates.index(candidates);
+        if (index.isEmpty()) throw new AiResponseException("NO_CANDIDATES");
+        Set<String> used = new HashSet<>(routePointRepository.findExistingIds(tripId, index.keySet()));
+        used.addAll(routePointRepository.findVisitedIds(trip.getOwnerId(), index.keySet()));
+        var planner = new ru.shturmanai.ai.PartialRoutePlanner();
+        var rules = new ru.shturmanai.ai.ServerRulesRouteBuilder();
+        var now = LocalDateTime.now(java.time.ZoneId.of(trip.getCityTimezone()));
+        var verifiedAt = LocalDateTime.now(ZoneOffset.UTC);
+        List<String> warnings = new ArrayList<>();
+        List<Map<String,Object>> changes = new ArrayList<>();
+        int skipped = 0;
+        for (DayPlan day : days) {
+            var ordered = routePointRepository.findByDayPlanIdOrderByOrderIndex(day.getId());
+            var visits = planner.planDay(request, day.getDate(), ordered, List.copyOf(index.values()), used, now);
+            int changedDay = 0;
+            for (var visit : visits) {
+                RoutePoint point = visit.original();
+                CatalogPlace place = visit.replacement();
+                if (place != null) {
+                    changes.add(Map.of("dayId", day.getId(), "pointId", point.getId(),
+                            "oldDgisId", point.getDgisId(), "newDgisId", place.externalId()));
+                    point.setDgisId(place.externalId());
+                    point.setCatalogVerifiedAt(verifiedAt);
+                    point.setName(place.name());
+                    point.setAddress(place.address());
+                    point.setLatitude(place.latitude());
+                    point.setLongitude(place.longitude());
+                    point.setType(ru.shturmanai.entity.PointType.valueOf(rules.typeOf(place)));
+                    point.setDescription(mode == ru.shturmanai.entity.SelectionMode.AI
+                            ? "Выбрано ИИ из каталога 2ГИС, расписание составлено сервером" : "Выбрано сервером из каталога 2ГИС");
+                    point.setEndTime(visit.end());
+                    point.setDurationMinutes((int) java.time.Duration.between(visit.start(), visit.end()).toMinutes());
+                    point.setSource(mode == ru.shturmanai.entity.SelectionMode.AI ? PointSource.AI : PointSource.SERVER);
+                    point.setConfidence(null);
+                    point.setCostEstimate(null);
+                    point.setCostSource(ru.shturmanai.entity.CostSource.ESTIMATE);
+                    point.setOpeningHoursChecked(ru.shturmanai.integration.catalog.CatalogOpeningHours.known(place.openingHours(), day.getDate()));
+                    if (!point.isOpeningHoursChecked())
+                        warnings.add("OPENING_HOURS_UNKNOWN: " + day.getDate() + ", " + place.externalId());
+                    changedDay++;
+                }
+                if (visit.transportChanged()) {
+                    point.setTransportMode(ru.shturmanai.ai.TransportMode.valueOf(visit.mode()));
+                    point.setTransportMinutes(visit.minutes());
+                    point.setTransportNote("оценка по расстоянию (ESTIMATE)");
+                    point.setTransportCost(null);
+                    point.setTransportCostSource(null);
+                }
+            }
+            if (changedDay == 0) {
+                skipped++;
+                warnings.add("DAY_UNCHANGED: " + day.getDate() + " — нет безопасной замены");
+            } else if (changedDay < ordered.size()) {
+                warnings.add("DAY_PARTIALLY_REBUILT: " + day.getDate() + " — заменено " + changedDay + " из " + ordered.size());
+            }
+        }
+        if (changes.isEmpty()) throw new AiResponseException("NO_SAFE_REPLACEMENT: прежний маршрут сохранён");
+        if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
+        // DayPlan, расходы и погодные снимки не удаляются, точки остаются привязаны к прежним ID.
+        routePointRepository.flush();
+        trip.touchRoute();
+        budgetRecalculator.recalculate(tripId, false);
+        if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
+        warnings.add("PARTIAL_REBUILD: изменено мест — " + changes.size());
+        warnings.add("COST_UNKNOWN: цены новых посещений и переездов не подтверждены");
+        warnings.add("TIME_ESTIMATED: новые переезды рассчитаны по расстоянию");
+        if (mode == ru.shturmanai.entity.SelectionMode.SERVER_RULES) warnings.add("AI_FALLBACK: серверный отбор");
+        job.setRequestPayload(jsonMapper.writeValueAsString(request));
+        job.setResponsePayload(jsonMapper.writeValueAsString(Map.of("changes", changes)));
+        job.setSelectionMode(mode);
+        job.setWarnings(jsonMapper.writeValueAsString(warnings));
+        job.setStatus(skipped > 0 ? AiJobStatus.PARTIAL : AiJobStatus.SUCCEEDED);
+        job.setErrorMessage(skipped > 0 ? "Не все выбранные дни получили безопасные замены" : null);
+        job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
+    }
+
     private void saveWeatherSnapshot(Long tripId, WeatherForecast weather) {
         if (weather == null || weather.days() == null || weather.days().isEmpty()) return;
         List<DayWeather> records = new ArrayList<>();
@@ -267,7 +378,7 @@ public class ItineraryApplyService {
         job.setStatus(AiJobStatus.FAILED);
         job.setErrorMessage(truncate(message));
         job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
-        if (trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
+        if (job.getJobType() == ru.shturmanai.entity.JobType.FULL && trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);
     }
 
     private String truncate(String message) {

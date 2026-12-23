@@ -1,0 +1,138 @@
+package ru.shturmanai.ai;
+
+import ru.shturmanai.entity.*;
+import ru.shturmanai.integration.catalog.CatalogOpeningHours;
+import ru.shturmanai.integration.catalog.CatalogPlace;
+
+import java.math.BigDecimal;
+import java.time.*;
+import java.util.*;
+
+/** Частичное изменение существующих интервалов. Не сдвигает другие визиты и не удаляет точки. */
+public final class PartialRoutePlanner {
+    private final ServerRulesRouteBuilder planner = new ServerRulesRouteBuilder();
+
+    public record Visit(RoutePoint original, CatalogPlace replacement, BigDecimal lat, BigDecimal lon,
+                        LocalTime start, LocalTime end, String mode, Integer minutes, boolean transportChanged) {
+        static Visit of(RoutePoint p) {
+            return new Visit(p, null, p.getLatitude(), p.getLongitude(), p.getStartTime(), p.getEndTime(),
+                    p.getTransportMode() == null ? null : p.getTransportMode().name(), p.getTransportMinutes(), false);
+        }
+        Visit withPlace(CatalogPlace p, LocalTime newEnd) {
+            return new Visit(original, p, p.latitude(), p.longitude(), start, newEnd, mode, minutes, transportChanged);
+        }
+        Visit withTransport(ServerRulesRouteBuilder.TransportEstimate t) {
+            return new Visit(original, replacement, lat, lon, start, end, t.mode(), t.minutes(), true);
+        }
+    }
+
+    /** Ручные/подтверждённые места, времена и цены не изменяем автоматически. */
+    public static boolean protectedVisit(RoutePoint p) {
+        return p.isRequiredPlace() || p.isVisited() || p.isPinned() || p.isManualTransport()
+                || (p.getSource() != PointSource.AI && p.getSource() != PointSource.SERVER)
+                || p.getCostEstimate() != null || p.getCostSource() == CostSource.MANUAL
+                || p.getTransportCost() != null || p.getTransportCostSource() == CostSource.MANUAL
+                || p.getDgisId() == null || p.getCatalogVerifiedAt() == null;
+    }
+
+    private static boolean protectedIncoming(RoutePoint p, LocalDate date, LocalDateTime now) {
+        return p.isVisited() || p.isManualTransport() || p.getTransportCost() != null
+                || p.getTransportCostSource() == CostSource.MANUAL || elapsed(p, date, now);
+    }
+
+    private static boolean elapsed(RoutePoint p, LocalDate date, LocalDateTime now) {
+        return date.isBefore(now.toLocalDate()) || (date.equals(now.toLocalDate())
+                && (p.getStartTime() == null || !p.getStartTime().isAfter(now.toLocalTime())));
+    }
+
+    /** Вызывается до приёма для исключения заведомо бесполезных платных задач. */
+    public static boolean canAttempt(List<RoutePoint> ordered, LocalDate date, LocalDateTime now) {
+        if (ordered.isEmpty() || ordered.size() > 14
+                || ordered.stream().anyMatch(p -> p.getLatitude() == null || p.getLongitude() == null
+                || p.getStartTime() == null || p.getEndTime() == null || !p.getEndTime().isAfter(p.getStartTime()))) return false;
+        for (int i = 0; i < ordered.size(); i++) {
+            if (replaceable(ordered, i, date, now)) return true;
+        }
+        return false;
+    }
+
+    private static boolean replaceable(List<RoutePoint> ordered, int i, LocalDate date, LocalDateTime now) {
+        return !protectedVisit(ordered.get(i)) && !elapsed(ordered.get(i), date, now)
+                && (i + 1 == ordered.size() || !protectedIncoming(ordered.get(i + 1), date, now));
+    }
+
+    /** Кандидаты уникальны в поездке. Новое место занимает прежний слот или более короткую его часть. */
+    public List<Visit> planDay(RouteGenerationRequest request, LocalDate date, List<RoutePoint> ordered,
+                               List<CatalogPlace> candidates, Set<String> used, LocalDateTime now) {
+        List<Visit> visits = new ArrayList<>(ordered.stream().map(Visit::of).toList());
+        if (!canAttempt(ordered, date, now) || ordered.size() > ServerRulesRouteBuilder.policy(request).maxPointsPerDay())
+            return visits;
+        // Не трогаем некорректный день: он требует ручного исправления перед перестроением.
+        if (!valid(request, date, visits)) return visits;
+        var ranked = planner.rank(candidates, request);
+        for (int i = 0; i < ordered.size(); i++) {
+            if (!replaceable(ordered, i, date, now)) continue;
+            Visit old = visits.get(i);
+            for (var item : ranked) {
+                CatalogPlace place = item.place();
+                if (used.contains(place.externalId())) continue;
+                int duration = planner.durationOf(place);
+                int start = old.start().toSecondOfDay() / 60;
+                int end = start + duration;
+                if (old.start().getSecond() != 0 || old.start().getNano() != 0
+                        || end >= 24 * 60 || end * 60L > old.end().toSecondOfDay()
+                        || CatalogOpeningHours.earliest(place.openingHours(), date, start, duration, end) != start) continue;
+
+                List<Visit> trial = new ArrayList<>(visits);
+                trial.set(i, old.withPlace(place, LocalTime.ofSecondOfDay(end * 60L)));
+                updateIncoming(request, trial, i);
+                if (i + 1 < trial.size()) updateIncoming(request, trial, i + 1);
+                if (!valid(request, date, trial)) continue;
+                if (date.equals(now.toLocalDate())) {
+                    Visit next = trial.get(i);
+                    int incoming = i == 0 ? planner.preferredTransport(planner.haversineKm(request.latitude(),
+                            request.longitude(), next.lat(), next.lon()), request.preferences()).minutes() : next.minutes();
+                    if (Duration.between(now.toLocalTime(), next.start()).toMinutes() < incoming) continue;
+                }
+                visits = trial;
+                used.add(place.externalId());
+                break;
+            }
+        }
+        return visits;
+    }
+
+    private void updateIncoming(RouteGenerationRequest request, List<Visit> visits, int i) {
+        if (i == 0) return; // у первой точки путь не хранится
+        Visit prev = visits.get(i - 1), cur = visits.get(i);
+        var estimate = planner.preferredTransport(planner.haversineKm(prev.lat(), prev.lon(), cur.lat(), cur.lon()),
+                request.preferences());
+        visits.set(i, cur.withTransport(estimate));
+    }
+
+    private boolean valid(RouteGenerationRequest request, LocalDate date, List<Visit> visits) {
+        var policy = ServerRulesRouteBuilder.policy(request);
+        int start = request.constraints().start(date, request.startDate());
+        int end = request.constraints().end(date, request.endDate());
+        if (end <= start) return false;
+        LocalTime previousEnd = LocalTime.ofSecondOfDay(start * 60L);
+        BigDecimal previousLat = request.latitude(), previousLon = request.longitude();
+        double walking = 0;
+        for (int i = 0; i < visits.size(); i++) {
+            Visit p = visits.get(i);
+            if (p.lat() == null || p.lon() == null || p.start() == null || p.end() == null
+                    || !p.end().isAfter(p.start()) || p.end().toSecondOfDay() > end * 60) return false;
+            double km = planner.haversineKm(previousLat, previousLon, p.lat(), p.lon());
+            var first = i == 0 ? planner.preferredTransport(km, request.preferences()) : null;
+            Integer minutes = first != null ? Integer.valueOf(first.minutes()) : p.minutes();
+            String mode = first != null ? first.mode() : p.mode();
+            if (minutes == null || minutes < 1 || minutes > policy.maxTransferMinutes() || mode == null
+                    || Duration.between(previousEnd, p.start()).toMinutes() < minutes + (i == 0 ? 0 : policy.bufferMinutes()))
+                return false;
+            if ("WALK".equals(mode)) walking += km * 1.3;
+            previousLat = p.lat(); previousLon = p.lon(); previousEnd = p.end();
+        }
+        return request.preferences() == null || request.preferences().maxDailyWalkingKm() <= 0
+                || walking <= request.preferences().maxDailyWalkingKm();
+    }
+}

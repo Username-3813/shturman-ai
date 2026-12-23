@@ -353,6 +353,9 @@ public class ChatStore {
         if (after.isEmpty()) {
             return Optional.of(Map.of());
         }
+        // Изменение, принятое владельцем, должно пережить последующее перестроение.
+        point.setPinned(true);
+        if (!transportAfter.isEmpty()) point.setManualTransport(true);
         point.setSource(PointSource.AI);
         routePointRepository.save(point);
 

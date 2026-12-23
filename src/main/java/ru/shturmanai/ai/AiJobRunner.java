@@ -114,6 +114,16 @@ public class AiJobRunner {
             }
 
             checkCurrent(jobId);
+            if (request.partial() != null) {
+                try {
+                    applyService.applyPartial(jobId, mode, request.weather(), selected);
+                } catch (AiResponseException e) {
+                    if (!fallbackEnabled || mode != SelectionMode.AI) throw e;
+                    checkCurrent(jobId);
+                    applyService.applyPartial(jobId, SelectionMode.SERVER_RULES, request.weather(), candidates);
+                }
+                return;
+            }
             ItineraryApplyService.PreparedRoute prepared;
             try {
                 raw = serverRulesBuilder.build(request, selected, mode);
@@ -187,6 +197,9 @@ public class AiJobRunner {
             prioritized.putIfAbsent(p.externalId(), p);
         }
         candidates = prioritized;
+        if (request.partial() != null && !candidates.isEmpty()) {
+            for (String id : jobService.existingCatalogIds(request.tripId(), candidates.keySet())) candidates.remove(id);
+        }
         if (candidates.isEmpty()) throw new ExternalServiceException("NO_CANDIDATES: подходящие места 2ГИС не найдены");
         return List.copyOf(candidates.values());
     }

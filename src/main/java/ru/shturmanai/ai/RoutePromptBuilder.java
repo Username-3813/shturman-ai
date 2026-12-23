@@ -29,7 +29,8 @@ public class RoutePromptBuilder {
     public String userPrompt(RouteGenerationRequest request, List<CatalogPlace> candidates) {
         var root = JSON.createObjectNode();
         root.put("city", request.city());
-        root.put("days", ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1);
+        root.put("days", request.partial() == null
+                ? ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1 : request.partial().dayIds().size());
         root.put("adults", request.adultsCount());
         root.put("children", request.childrenCount());
         root.set("interests", JSON.valueToTree(request.interests()));

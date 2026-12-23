@@ -125,6 +125,31 @@ public class QuotaService {
                 active, occupied, generationLimit(QuotaType.FULL_GENERATION), Math.max(0, occupied-results-active));
     }
 
+    /** Частичная задача расходует одну принятую попытку: UTC сутки + месяц либо только резерв.
+     * Несостоявшийся приём откатывается вместе с идемпотентностью; неуспешная задача не восстанавливает попытку.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumePartialRebuild(Long userId, boolean reserveAllowed) {
+        LocalDate day = LocalDate.now(ZoneOffset.UTC);
+        LocalDate month = day.withDayOfMonth(1);
+        var type = QuotaType.PARTIAL_REBUILD;
+        int daily = limitOf(type, false, UsageCounter.PeriodType.DAY);
+        int monthly = limitOf(type, false, UsageCounter.PeriodType.MONTH);
+        int reserve = limitOf(type, true, UsageCounter.PeriodType.DAY);
+        boolean monthBlocked = false;
+        if (daily > 0 && monthly > 0 && counterRepository.tryConsumeNative(
+                "USER", userId, "DAY", day, type.metric(), 1, daily) == 1) {
+            if (counterRepository.tryConsumeNative("USER", userId, "MONTH", month, type.metric(), 1, monthly) == 1) return;
+            monthBlocked = true;
+            if (counterRepository.tryConsumeNative("USER", userId, "DAY", day, type.metric(), -1, Integer.MAX_VALUE) != 1)
+                throw new IllegalStateException("Не удалось отменить суточное списание");
+        }
+        if (reserveAllowed && reserve > 0 && counterRepository.tryConsumeNative(
+                "USER", userId, "DAY", day, type.reserveMetric(), 1, reserve) == 1) return;
+        throw new QuotaExceededException(type, (monthBlocked && !reserveAllowed ? month.plusMonths(1) : day.plusDays(1))
+                .atStartOfDay().toInstant(ZoneOffset.UTC), reserveAllowed);
+    }
+
     /** Списывает одну операцию личной квоты без резерва. */
     @Transactional(propagation = Propagation.REQUIRED)
     public ConsumeResult consume(Long userId, QuotaType type) {

@@ -90,12 +90,14 @@ public class CatalogPointWriter {
         Trip trip = trips.lockOwnedEditable(userId, tripId);
         CatalogPointService.checkVersion(trip, request.expectedRouteVersion());
         RoutePoint point = point(tripId, pointId);
-        if (request.requiredPlace() == null && request.visited() == null)
-            throw new BadRequestException("Укажи requiredPlace или visited");
-        if (point.getDgisId() == null || point.getCatalogVerifiedAt() == null)
+        if (request.requiredPlace() == null && request.visited() == null && request.pinned() == null)
+            throw new BadRequestException("Укажи requiredPlace, visited или pinned");
+        if ((request.requiredPlace() != null || request.visited() != null)
+                && (point.getDgisId() == null || point.getCatalogVerifiedAt() == null))
             throw new BadRequestException("Сначала требуется подтверждённый объект 2ГИС");
         if (request.requiredPlace() != null) point.setRequiredPlace(request.requiredPlace());
         if (request.visited() != null) point.setVisited(request.visited());
+        if (request.pinned() != null) point.setPinned(request.pinned());
         trip.touchRoute();
         return PointResponse.from(points.saveAndFlush(point));
     }
@@ -124,8 +126,9 @@ public class CatalogPointWriter {
         if (ordered.stream().anyMatch(p -> p.getStartTime() == null || p.getEndTime() == null
                 || p.getLatitude() == null || p.getLongitude() == null))
             throw new ConflictException("День содержит точки без расписания или координат");
-        if (index + 1 < ordered.size() && ordered.get(index + 1).isVisited())
-            throw new ConflictException("Замена затрагивает дорогу к посещённой точке");
+        if (index + 1 < ordered.size() && (ordered.get(index + 1).isVisited() || ordered.get(index + 1).isManualTransport()
+                || ordered.get(index + 1).getTransportCost() != null))
+            throw new ConflictException("Замена затрагивает защищённую дорогу к соседней точке");
 
         PacePolicy policy = PacePolicy.of(trip.getPace(), trip.getPaceSettings(), json);
         RoutePreferences prefs = new RoutePreferences(trip.getPace(), trip.getChildrenCount() > 0,

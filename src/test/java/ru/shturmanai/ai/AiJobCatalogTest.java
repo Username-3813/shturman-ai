@@ -114,4 +114,51 @@ class AiJobCatalogTest {
         verify(apply).apply(eq(1L), contains("\"dgisId\":\"required\""), eq(SelectionMode.AI), isNull(), isNull());
         verify(catalog, times(1)).byId("required");
     }
+    @Test
+    void partialWorkerFiltersVisitedAndExistingIdsAndNeverCallsFullApply() {
+        var existing = CatalogGenerationTest.place("existing", "Музей", "55.790000");
+        var visited = CatalogGenerationTest.place("visited", "Музей", "55.790000");
+        var fresh = CatalogGenerationTest.place("fresh", "Музей", "55.790000");
+        var r = new RouteGenerationRequest(request.tripId(), request.city(), request.latitude(), request.longitude(),
+                request.timezone(), request.startDate(), request.endDate(), request.budget(), request.peopleCount(),
+                request.adultsCount(), request.childrenCount(), request.currency(), request.interests(),
+                request.preferences(), true, null, PlanningConstraints.DEFAULT,
+                new RouteGenerationRequest.PartialScope(List.of(42L)));
+        when(jobs.claimNext()).thenReturn(Optional.of(new AiJobService.ClaimedJob(1L,
+                json.writeValueAsString(r), 9L)));
+        when(catalog.search(anyString(), any(), any())).thenReturn(List.of(existing, visited, fresh));
+        when(jobs.visitedIds(eq(9L), anyCollection())).thenReturn(List.of("visited"));
+        when(jobs.existingCatalogIds(eq(r.tripId()), anyCollection())).thenReturn(List.of("existing"));
+        when(ai.generateRoute(any(), anyList())).thenReturn(new RouteGenerationResult("{\"placeIds\":[\"fresh\"]}"));
+        runner.runNext();
+        verify(ai).generateRoute(any(), argThat(places -> places.size() == 1 && places.getFirst().externalId().equals("fresh")));
+        verify(apply).applyPartial(eq(1L), eq(SelectionMode.AI), isNull(),
+                argThat(places -> places.size() == 1 && places.getFirst().externalId().equals("fresh")));
+        verify(apply, never()).apply(any(), any(), any(), any(), any());
+        verify(apply, never()).prepare(any(), any(), any(), any());
+    }
+
+    @Test
+    void partialFallsBackToAlreadyPaidCandidatesWithoutAdditionalCalls() {
+        var fresh = CatalogGenerationTest.place("fresh", "Музей", "55.790000");
+        var alternative = CatalogGenerationTest.place("other", "Музей", "55.790000");
+        var r = new RouteGenerationRequest(request.tripId(), request.city(), request.latitude(), request.longitude(),
+                request.timezone(), request.startDate(), request.endDate(), request.budget(), request.peopleCount(),
+                request.adultsCount(), request.childrenCount(), request.currency(), request.interests(),
+                request.preferences(), true, null, PlanningConstraints.DEFAULT,
+                new RouteGenerationRequest.PartialScope(List.of(42L)));
+        when(jobs.claimNext()).thenReturn(Optional.of(new AiJobService.ClaimedJob(1L,
+                json.writeValueAsString(r), 9L)));
+        when(catalog.search(anyString(), any(), any())).thenReturn(List.of(fresh, alternative));
+        when(ai.generateRoute(any(), anyList())).thenReturn(new RouteGenerationResult("{\"placeIds\":[\"fresh\"]}"));
+        doThrow(new AiResponseException("NO_SAFE_REPLACEMENT")).when(apply)
+                .applyPartial(eq(1L), eq(SelectionMode.AI), isNull(), anyList());
+        runner.runNext();
+        verify(ai, times(1)).generateRoute(any(), anyList());
+        verify(catalog, times(1)).search(anyString(), any(), any());
+        verify(apply).applyPartial(eq(1L), eq(SelectionMode.SERVER_RULES), isNull(),
+                argThat(places -> places.size() == 2));
+        verify(apply, never()).apply(any(), any(), any(), any(), any());
+    }
+
 }

@@ -118,7 +118,7 @@ class GenerationQueueIntegrationTest {
         jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions, password_resets RESTART IDENTITY CASCADE");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%'");
         jdbc.update("UPDATE service_switches SET enabled=(service<>'REGISTRATION')");
-        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%'");
+        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%' OR key LIKE 'app.quotas.partial-rebuild%' OR key='app.quotas.reserve-rebuild-per-day'");
     }
 
     private void budgetSetting(String name, String value) {
@@ -796,6 +796,172 @@ class GenerationQueueIntegrationTest {
         assertEquals(planning.departureTime(), storedTrip.getDepartureTime());
         assertTrue(jdbc.queryForObject("SELECT required_place FROM route_points WHERE id=?", Boolean.class, pointId(trip, "required")));
         assertEquals(2, results(owner));
+    }
+
+    private List<Long> dayIds(long trip) {
+        return jdbc.queryForList("SELECT id FROM day_plans WHERE trip_id=? ORDER BY day_number", Long.class, trip);
+    }
+
+    private List<Long> pointsOfDay(long dayId) {
+        return jdbc.queryForList("SELECT id FROM route_points WHERE day_plan_id=? ORDER BY order_index", Long.class, dayId);
+    }
+
+    private String pointSnapshot(long id) {
+        return jdbc.queryForObject("SELECT row_to_json(p)::text FROM route_points p WHERE id=?", String.class, id);
+    }
+
+    private int partialUsed(long owner, String period, String metric) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(value),0)::int FROM usage_counters WHERE scope='USER' AND subject_id=? AND period_type=? AND metric=?",
+                Integer.class, owner, period, metric);
+    }
+
+    @Test
+    void partialRebuildKeepsDaysExpensesProtectedVisitsManualTransportAndFullQuota() {
+        long owner = user(), trip = trip(owner);
+        applyCatalogJob(owner, enqueue(owner, trip, key()), List.of(planningPlace("a"), planningPlace("b"),
+                planningPlace("c"), planningPlace("d"), planningPlace("e"), planningPlace("f"),
+                planningPlace("g"), planningPlace("h")));
+        var dayIds = dayIds(trip);
+        var first = pointsOfDay(dayIds.getFirst());
+        var second = pointsOfDay(dayIds.getLast());
+        assertEquals(4, first.size());
+        var writer = app.getBean(ru.shturmanai.service.CatalogPointWriter.class);
+        writer.updateFlags(owner, trip, first.get(0),
+                new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip), null, true));
+        writer.updateFlags(owner, trip, first.get(1),
+                new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip), null, null, true));
+        app.getBean(ru.shturmanai.service.RoutePointService.class).updateTransport(owner, trip, first.get(1),
+                new ru.shturmanai.dto.request.UpdateTransportRequest(ru.shturmanai.ai.TransportMode.WALK, 1,
+                        java.math.BigDecimal.ZERO, "Ручной переезд"));
+        writer.updateFlags(owner, trip, first.get(2),
+                new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip), true, null));
+        long expense = jdbc.queryForObject("""
+                INSERT INTO expenses(trip_id,day_plan_id,category,amount,created_by,created_at,updated_at)
+                VALUES (?,?,'TICKETS',350,?,NOW(),NOW()) RETURNING id
+                """, Long.class, trip, dayIds.getFirst(), owner);
+        List<String> protectedBefore = first.subList(0, 3).stream().map(this::pointSnapshot).toList();
+        List<String> untouchedBefore = second.stream().map(this::pointSnapshot).toList();
+        long ver = routeVersion(trip);
+        var request = new ru.shturmanai.dto.request.PartialRebuildRequest(ver, List.of(dayIds.getFirst()));
+        String idem = key();
+        var job = itinerary.startPartialRebuild(owner, trip, request, idem);
+        assertEquals("PARTIAL", job.jobType());
+        assertEquals(job.jobId(), itinerary.startPartialRebuild(owner, trip, request, idem).jobId());
+        assertEquals(1, partialUsed(owner, "DAY", "PARTIAL_REBUILD"));
+        assertEquals(1, partialUsed(owner, "MONTH", "PARTIAL_REBUILD"));
+        assertEquals(1, quota(owner));
+        assertNull(jobs.getOwned(owner, job.jobId()).getReservedQuotaDay());
+        assertEquals(job.jobId(), jobs.claimNext().orElseThrow().id());
+
+        String otherDayId = jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?", String.class, second.getFirst());
+        app.getBean(ItineraryApplyService.class).applyPartial(job.jobId(), SelectionMode.SERVER_RULES, null,
+                List.of(planningPlace(otherDayId), planningPlace("new")));
+        assertEquals(AiJobStatus.SUCCEEDED, jobs.getOwned(owner, job.jobId()).getStatus());
+        assertEquals(dayIds, dayIds(trip));
+        assertEquals(first, pointsOfDay(dayIds.getFirst()));
+        assertEquals(protectedBefore, first.subList(0, 3).stream().map(this::pointSnapshot).toList());
+        assertEquals(untouchedBefore, second.stream().map(this::pointSnapshot).toList());
+        assertEquals("new", jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?", String.class, first.getLast()));
+        assertEquals(dayIds.getFirst(), jdbc.queryForObject("SELECT day_plan_id FROM expenses WHERE id=?", Long.class, expense));
+        assertTrue(routeVersion(trip) > ver);
+        assertEquals(1, results(owner));
+        assertEquals(job.jobId(), itinerary.startPartialRebuild(owner, trip, request, idem).jobId());
+        assertEquals(1, partialUsed(owner, "DAY", "PARTIAL_REBUILD"));
+    }
+
+    @Test
+    void partialRejectsForeignDaysAndStaleVersionWithoutConsumption() {
+        long owner = user(), trip = trip(owner);
+        applyCatalogJob(owner, enqueue(owner, trip, key()), List.of(planningPlace("a"), planningPlace("b")));
+        var day = dayIds(trip).getFirst();
+        assertThrows(RouteChangedException.class, () -> itinerary.startPartialRebuild(owner, trip,
+                new ru.shturmanai.dto.request.PartialRebuildRequest(routeVersion(trip) + 1, List.of(day)), key()));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class, () -> itinerary.startPartialRebuild(owner, trip,
+                new ru.shturmanai.dto.request.PartialRebuildRequest(routeVersion(trip), List.of(Long.MAX_VALUE)), key()));
+        assertThrows(BadRequestException.class, () -> itinerary.startPartialRebuild(owner, trip,
+                new ru.shturmanai.dto.request.PartialRebuildRequest(routeVersion(trip), List.of(day, day)), key()));
+        assertEquals(0, partialUsed(owner, "DAY", "PARTIAL_REBUILD"));
+        var job = itinerary.startPartialRebuild(owner, trip,
+                new ru.shturmanai.dto.request.PartialRebuildRequest(routeVersion(trip), List.of(day)), key());
+        jobs.claimNext().orElseThrow();
+        long point = pointsOfDay(day).getFirst();
+        var snapshot = pointSnapshot(point);
+        jdbc.update("UPDATE trips SET version=version+1 WHERE id=?", trip);
+        app.getBean(ItineraryApplyService.class).applyPartial(job.jobId(), SelectionMode.AI, null, List.of(planningPlace("new")));
+        assertEquals(AiJobStatus.FAILED, jobs.getOwned(owner, job.jobId()).getStatus());
+        assertEquals(snapshot, pointSnapshot(point));
+        assertEquals(1, partialUsed(owner, "DAY", "PARTIAL_REBUILD"));
+        assertEquals(1, quota(owner));
+    }
+
+    @Test
+    void partialWithoutSafeReplacementPreservesRouteAndCountsOnlyAcceptedAttempt() {
+        long owner = user(), trip = trip(owner);
+        applyCatalogJob(owner, enqueue(owner, trip, key()), List.of(planningPlace("a"), planningPlace("b")));
+        long day = dayIds(trip).getFirst(), id = pointsOfDay(day).getFirst(), version = routeVersion(trip);
+        String snapshot = pointSnapshot(id);
+        var job = itinerary.startPartialRebuild(owner, trip,
+                new ru.shturmanai.dto.request.PartialRebuildRequest(version, List.of(day)), key());
+        jobs.claimNext().orElseThrow();
+        var error = assertThrows(ru.shturmanai.ai.AiResponseException.class,
+                () -> app.getBean(ItineraryApplyService.class).applyPartial(job.jobId(), SelectionMode.AI,
+                        null, List.of(planningPlace("a"), planningPlace("b"))));
+        jobs.fail(job.jobId(), error.getMessage());
+        assertEquals(AiJobStatus.FAILED, jobs.getOwned(owner, job.jobId()).getStatus());
+        assertEquals(snapshot, pointSnapshot(id));
+        assertEquals(version, routeVersion(trip));
+        assertEquals(1, partialUsed(owner, "DAY", "PARTIAL_REBUILD"));
+        assertEquals(1, partialUsed(owner, "MONTH", "PARTIAL_REBUILD"));
+    }
+
+    @Test
+    void partialCanApplyOneSelectedDayWithoutChangingProtectedDay() {
+        long owner = user(), trip = trip(owner);
+        applyCatalogJob(owner, enqueue(owner, trip, key()), List.of(planningPlace("a"), planningPlace("b")));
+        var days = dayIds(trip);
+        long first = pointsOfDay(days.getFirst()).getFirst(), second = pointsOfDay(days.getLast()).getFirst();
+        app.getBean(ru.shturmanai.service.CatalogPointWriter.class).updateFlags(owner, trip, second,
+                new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip), null, null, true));
+        String oldSecond = pointSnapshot(second);
+        var job = itinerary.startPartialRebuild(owner, trip,
+                new ru.shturmanai.dto.request.PartialRebuildRequest(routeVersion(trip), days), key());
+        jobs.claimNext().orElseThrow();
+        app.getBean(ItineraryApplyService.class).applyPartial(job.jobId(), SelectionMode.SERVER_RULES,
+                null, List.of(planningPlace("new")));
+        assertEquals(AiJobStatus.PARTIAL, jobs.getOwned(owner, job.jobId()).getStatus());
+        assertEquals(oldSecond, pointSnapshot(second));
+        assertEquals("new", jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?", String.class, first));
+        assertEquals(days, dayIds(trip));
+        assertTrue(jobs.warningsOf(jobs.getOwned(owner, job.jobId())).stream().anyMatch(w -> w.startsWith("DAY_UNCHANGED")));
+    }
+
+    @Test
+    void partialQuotaSeparatesDailyMonthlyAndTravelReserve() {
+        long owner = user();
+        var service = app.getBean(QuotaService.class);
+        for (var entry : Map.of("partial-rebuild-per-day", "3", "partial-rebuild-per-month", "1",
+                "reserve-rebuild-per-day", "1").entrySet()) {
+            jdbc.update("""
+                    INSERT INTO app_settings(key,value,value_type,version,updated_at)
+                    VALUES (?,?,'STRING',1,NOW()) ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                    """, "app.quotas."+entry.getKey(), entry.getValue());
+        }
+        tx.executeWithoutResult(status -> service.consumePartialRebuild(owner, false));
+        assertThrows(QuotaExceededException.class, () -> tx.executeWithoutResult(status -> service.consumePartialRebuild(owner, false)));
+        assertEquals(1, partialUsed(owner, "DAY", "PARTIAL_REBUILD"));
+        tx.executeWithoutResult(status -> service.consumePartialRebuild(owner, true));
+        assertEquals(1, partialUsed(owner, "DAY", "PARTIAL_REBUILD_RESERVE"));
+        assertEquals(1, partialUsed(owner, "DAY", "PARTIAL_REBUILD"));
+        assertEquals(1, partialUsed(owner, "MONTH", "PARTIAL_REBUILD"));
+        assertThrows(QuotaExceededException.class, () -> tx.executeWithoutResult(status -> service.consumePartialRebuild(owner, true)));
+        assertEquals(0, quota(owner));
+        long other = user();
+        jdbc.update("UPDATE app_settings SET value='1' WHERE key='app.quotas.partial-rebuild-per-day'");
+        jdbc.update("UPDATE app_settings SET value='3' WHERE key='app.quotas.partial-rebuild-per-month'");
+        tx.executeWithoutResult(status -> service.consumePartialRebuild(other, false));
+        assertThrows(QuotaExceededException.class, () -> tx.executeWithoutResult(status -> service.consumePartialRebuild(other, false)));
+        assertEquals(1, partialUsed(other, "DAY", "PARTIAL_REBUILD"));
+        assertEquals(1, partialUsed(other, "MONTH", "PARTIAL_REBUILD"));
     }
 
     @Test
