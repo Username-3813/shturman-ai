@@ -35,7 +35,7 @@ public record GuestTripResponse(
             @Schema(type = "string", example = "10:00") @JsonFormat(pattern = "HH:mm") LocalTime startTime,
             @Schema(type = "string", example = "12:00") @JsonFormat(pattern = "HH:mm") LocalTime endTime,
             Integer durationMinutes,
-            @Schema(description = "Стоимость за одного человека, рубли") BigDecimal costEstimate,
+            @Schema(description = "Известная оценка для всей группы, рубли; null при неполной цене") BigDecimal costEstimate,
             int orderIndex
     ) {
     }

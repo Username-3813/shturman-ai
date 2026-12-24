@@ -6,6 +6,7 @@ const CATEGORIES = [
     {key: 'FOOD', label: 'Еда', icon: 'fa-utensils', color: 'bg-amber-500'},
     {key: 'TICKETS', label: 'Билеты', icon: 'fa-ticket', color: 'bg-fuchsia-500'},
     {key: 'TRANSPORT', label: 'Транспорт', icon: 'fa-bus', color: 'bg-sky-500'},
+    {key: 'ENTERTAINMENT', label: 'Развлечения', icon: 'fa-ticket', color: 'bg-violet-500'},
     {key: 'OTHER', label: 'Прочее', icon: 'fa-bag-shopping', color: 'bg-emerald-500'}
 ];
 
@@ -30,7 +31,7 @@ export function renderBudget(root, ctx) {
         const planned = Number((b.plannedByCategory || b.byCategory || {})[c.key] || 0);
         const fact = Number((b.factByCategory || {})[c.key] || 0);
         const unknown = Number((b.unknownByCategory || {})[c.key] || 0);
-        const share = forecast > 0 ? Math.round(((planned + fact) / forecast) * 100) : 0;
+        const share = forecast > 0 ? Math.round(((Number(b.breakdown?.categories?.[c.key]?.forecast ?? (planned + fact))) / forecast) * 100) : 0;
         return `
         <div>
             <div class="flex items-center justify-between text-sm">
@@ -51,7 +52,7 @@ export function renderBudget(root, ctx) {
         <div class="mb-3 flex items-center justify-between">
             <h2 class="text-lg font-bold"><i class="fa-solid fa-wallet text-brand-600"></i> Бюджет на группу</h2>
             <span class="rounded-full px-3 py-1 text-xs font-medium ${style.badge}">
-                <i class="fa-solid ${style.icon} mr-1"></i>${b.unknownArticles > 0 && state === 'GREEN' ? 'Неполный расчёт' : esc(b.stateLabel || '')}
+                <i class="fa-solid ${style.icon} mr-1"></i>${(b.breakdown ? !b.breakdown.forecastComplete : b.unknownArticles > 0) && state === 'GREEN' ? 'Неполный расчёт' : esc(b.stateLabel || '')}
             </span>
         </div>
         <div class="flex items-end justify-between">
@@ -63,13 +64,13 @@ export function renderBudget(root, ctx) {
         </div>
         <div class="mt-3 h-2.5 rounded-full bg-slate-100"><div class="h-2.5 rounded-full ${style.bar}" style="width: ${percent}%"></div></div>
         <div class="mt-1 flex items-center justify-between text-xs text-slate-500">
-            <span>Факт: ${esc(formatMoney(b.factTotal || 0))} · ${b.unknownArticles > 0 ? 'Известная часть прогноза' : 'Прогноз'}: ${esc(formatMoney(b.forecast || b.plannedExpenses))} (${percent}%)</span>
+            <span>Факт: ${esc(formatMoney(b.factTotal || 0))} · ${(b.breakdown ? !b.breakdown.forecastComplete : b.unknownArticles > 0) ? 'Известная часть прогноза' : 'Прогноз'}: ${esc(formatMoney(b.forecast ?? b.plannedExpenses))} (${percent}%)</span>
             <span>${esc(b.knownShares || '')}</span>
         </div>
         ${b.requiresOwnerConfirmation ? `
         <div class="mt-3 rounded-xl bg-orange-50 p-4">
             <p class="text-sm text-orange-800"><i class="fa-solid fa-circle-exclamation mr-1"></i>
-                Превышение до 10%: подтверди, чтобы продолжить работу с маршрутом (ТЗ 0.5, V5-05)</p>
+                Превышение до 10%: подтверди текущий расчёт бюджета.</p>
             <button data-confirm-budget class="${CLS.btn} bg-orange-600 text-white hover:bg-orange-700 mt-2 w-full">
                 Подтвердить превышение</button>
         </div>` : ''}
@@ -85,7 +86,7 @@ export function renderBudget(root, ctx) {
                 <select name="category" class="${CLS.input}">
                     ${CATEGORIES.map((c) => `<option value="${c.key}">${esc(c.label)}</option>`).join('')}
                 </select>
-                <input name="amount" type="number" min="1" step="1" placeholder="Сумма, ₽" class="${CLS.input}">
+                <input name="amount" type="number" min="0.01" step="0.01" placeholder="Сумма, ₽" class="${CLS.input}">
                 <input name="note" placeholder="Заметка" class="${CLS.input} col-span-2">
                 <button type="submit" class="${CLS.btn} ${CLS.primary} col-span-2">Записать расход</button>
                 <p class="col-span-2 text-xs text-slate-400">Проживание и билеты до города в бюджет не входят (ФТ-070)</p>
@@ -98,6 +99,7 @@ export function renderBudget(root, ctx) {
     if (ctx.editable) {
         const addBtn = root.querySelector('[data-add-expense]');
         if (addBtn) addBtn.addEventListener('click', () => formEl.classList.toggle('hidden'));
+        let pendingExpense = null;
         formEl.addEventListener('submit', async (event) => {
             event.preventDefault();
             const amount = Number(formEl.amount.value);
@@ -106,11 +108,12 @@ export function renderBudget(root, ctx) {
                 return;
             }
             try {
-                await post(`/api/v1/trips/${ctx.id}/expenses`, {
-                    category: formEl.category.value,
-                    amount,
-                    note: formEl.note.value.trim() || null
-                });
+                const body = {category: formEl.category.value, amount, note: formEl.note.value.trim() || null};
+                const fingerprint = JSON.stringify(body);
+                if (!pendingExpense || pendingExpense.fingerprint !== fingerprint)
+                    pendingExpense = {fingerprint, key: crypto.randomUUID()};
+                await post(`/api/v1/trips/${ctx.id}/expenses`, body, {headers: {'Idempotency-Key': pendingExpense.key}});
+                pendingExpense = null;
                 toast('Расход записан, бюджет пересчитан', 'success');
                 formEl.reset();
                 formEl.classList.add('hidden');
@@ -125,7 +128,7 @@ export function renderBudget(root, ctx) {
         confirmBtn.addEventListener('click', async () => {
             setBusy(confirmBtn, true, 'Подтверждаем...');
             try {
-                await post(`/api/v1/trips/${ctx.id}/budget/confirm`, {});
+                await post(`/api/v1/trips/${ctx.id}/budget/confirm`, {expectedBudgetRevision: b.revision});
                 toast('Превышение подтверждено', 'success');
                 await ctx.refresh();
             } catch (err) {

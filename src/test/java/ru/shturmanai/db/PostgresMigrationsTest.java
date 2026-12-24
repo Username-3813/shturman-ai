@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * Интеграционная проверка миграций Flyway на настоящем PostgreSQL (НФТ-032, этап 1 ТЗ 5.0).
- * Все миграции V1…V26 должны накатываться с нуля, повторный запуск идемпотентен,
+ * Все миграции V1…V27 должны накатываться с нуля, повторный запуск идемпотентен,
  * схема содержит ожидаемые таблицы и ограничения.
  */
 class PostgresMigrationsTest {
@@ -53,11 +53,48 @@ class PostgresMigrationsTest {
     }
 
     @Test
+    void v27PreservesLegacyAmountsButDoesNotTrustThem() throws Exception {
+        String schema="m_upgrade_v27";
+        Flyway.configure().dataSource(postgres.getPostgresDatabase()).schemas(schema).createSchemas(true)
+                .locations("classpath:db/migration").target(org.flywaydb.core.api.MigrationVersion.fromVersion("26"))
+                .load().migrate();
+        try(Connection c=postgres.getPostgresDatabase().getConnection();Statement st=c.createStatement()) {
+            st.execute("SET search_path TO "+schema);
+            st.execute("INSERT INTO users(email,password_hash,full_name,created_at,updated_at) VALUES('v27@test.example','hash','Owner',NOW(),NOW())");
+            st.execute("""
+                    INSERT INTO trips(owner_id,title,city,city_latitude,city_longitude,city_timezone,start_date,end_date,
+                        budget,status,budget_confirmed_at,created_at,updated_at)
+                    VALUES(1,'Trip','Казань',55.79,49.10,'Europe/Moscow','2027-05-10','2027-05-11',
+                        10000,'DRAFT',NOW(),NOW(),NOW())
+                    """);
+            st.execute("INSERT INTO day_plans(trip_id,day_number,date,created_at,updated_at) VALUES(1,1,'2027-05-10',NOW(),NOW())");
+            st.execute("""
+                    INSERT INTO route_points(day_plan_id,type,name,order_index,source,cost_estimate,cost_source,currency,created_at,updated_at)
+                    VALUES(1,'ATTRACTION','Непроверенная',1,'AI',300,'ESTIMATE','RUB',NOW(),NOW()),
+                          (1,'ATTRACTION','Ручная',2,'USER',450,'MANUAL','RUB',NOW(),NOW())
+                    """);
+        }
+        assertEquals(1,flyway(schema).migrate().migrationsExecuted);
+        try(Connection c=postgres.getPostgresDatabase().getConnection();Statement st=c.createStatement()) {
+            st.execute("SET search_path TO "+schema);
+            try(ResultSet rs=st.executeQuery("SELECT p.cost_estimate IS NULL, p.visit_price_quality, l.visit_amount FROM route_points p JOIN legacy_route_prices l ON l.point_id=p.id WHERE p.order_index=1")) {
+                assertTrue(rs.next());assertTrue(rs.getBoolean(1));assertEquals("UNKNOWN",rs.getString(2));assertEquals(300,rs.getInt(3));
+            }
+            try(ResultSet rs=st.executeQuery("SELECT cost_estimate,visit_price_quality FROM route_points WHERE order_index=2")) {
+                assertTrue(rs.next());assertEquals(450,rs.getInt(1));assertEquals("APPROXIMATE",rs.getString(2));
+            }
+            try(ResultSet rs=st.executeQuery("SELECT budget_confirmed_at IS NULL FROM trips WHERE id=1")) {
+                assertTrue(rs.next());assertTrue(rs.getBoolean(1));
+            }
+        }
+    }
+
+    @Test
     void allMigrationsApplyOnFreshDatabase() {
         Flyway flyway = flyway("m_test_fresh");
         var result = flyway.migrate();
-        assertEquals(26, result.migrationsExecuted,
-                "Все 26 миграций должны примениться на чистой базе (V1…V26)");
+        assertEquals(27, result.migrationsExecuted,
+                "Все 27 миграций должны примениться на чистой базе (V1…V27)");
 
         // Повторный запуск ничего не применяет (идемпотентность применения)
         var rerun = flyway.migrate();
@@ -75,7 +112,7 @@ class PostgresMigrationsTest {
                 "export_files", "day_weather", "packing_items", "weather_advices",
                 "trip_members", "invitations", "expenses", "usage_counters",
                 "idempotency_records", "app_settings", "app_settings_history",
-                "service_switches", "audit_events", "provider_usage", "provider_budget_thresholds", "auth_attempts", "captcha_uses", "email_verifications", "account_restrictions", "password_resets", "weather_rebuild_previews", "weather_monitors"}) {
+                "service_switches", "audit_events", "provider_usage", "provider_budget_thresholds", "auth_attempts", "captcha_uses", "email_verifications", "account_restrictions", "password_resets", "weather_rebuild_previews", "weather_monitors", "legacy_route_prices", "budget_category_limits"}) {
             assertTrue(tables.contains(expected), "Отсутствует таблица " + expected);
         }
     }
@@ -169,7 +206,7 @@ class PostgresMigrationsTest {
                     VALUES (1,repeat('a',64),NOW()+interval '1 day',NOW(),gen_random_uuid(),NOW()+interval '2 days')
                     """);
         }
-        assertEquals(6, flyway(schema).migrate().migrationsExecuted);
+        assertEquals(7, flyway(schema).migrate().migrationsExecuted);
         try (Connection c = postgres.getPostgresDatabase().getConnection(); Statement st = c.createStatement()) {
             st.execute("SET search_path TO " + schema);
             try (ResultSet rs = st.executeQuery("SELECT revoked FROM refresh_tokens WHERE user_id=1")) {

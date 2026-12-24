@@ -37,8 +37,17 @@ public record PointResponse(
         @Schema(description = "Интервал посещения сверялся с расписанием 2ГИС в момент планирования") boolean openingHoursChecked,
         boolean pinned,
         boolean manualTransport,
-        String exposure
+        String exposure, PriceResponse visitPrice
 ) {
+    public record PriceResponse(String quality,String unit,BigDecimal childRate,String source,
+                                String reference,java.time.LocalDate checkedOn,String currency) {
+        public static PriceResponse from(ru.shturmanai.entity.PriceTerms terms,ru.shturmanai.entity.CostSource source,String currency) {
+            return new PriceResponse(terms.getQuality().name(),terms.getUnit().name(),terms.getChildRate(),
+                    source==null || terms.getQuality()==ru.shturmanai.entity.PriceTerms.Quality.UNKNOWN?null:source.name(),
+                    terms.getReference(),terms.getCheckedOn(),currency);
+        }
+    }
+
     public static PointResponse from(RoutePoint point) {
         return new PointResponse(
                 point.getId(),
@@ -61,7 +70,7 @@ public record PointResponse(
                 point.getUpdatedAt().toInstant(ZoneOffset.UTC),
                 point.getVersion(), point.getDgisId(),
                 point.getCatalogVerifiedAt() == null ? null : point.getCatalogVerifiedAt().toInstant(ZoneOffset.UTC),
-                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(), point.isPinned(), point.isManualTransport(), point.getExposure().name());
+                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(), point.isPinned(), point.isManualTransport(), point.getExposure().name(), PriceResponse.from(point.getVisitPrice(),point.getCostSource(),point.getCurrency()));
     }
 
     @Schema(description = "Переезд от предыдущей точки маршрута")
@@ -69,7 +78,7 @@ public record PointResponse(
             @Schema(description = "Вид транспорта: WALK, METRO, BUS, TROLLEY, TRAM, TAXI, CAR, TRAIN, BIKE, OTHER") String mode,
             @Schema(description = "Время в пути в минутах") Integer minutes,
             @Schema(description = "Цена проезда. null при отсутствии данных, такси и авто за группу") BigDecimal cost,
-            @Schema(description = "Подсказка как добираться") String note
+            @Schema(description = "Подсказка как добираться") String note, PriceResponse price
     ) {
         public static TransportResponse from(RoutePoint point) {
             if (point.getTransportMode() == null) return null;
@@ -77,7 +86,7 @@ public record PointResponse(
                     point.getTransportMode().name(),
                     point.getTransportMinutes(),
                     point.getTransportCost(),
-                    point.getTransportNote());
+                    point.getTransportNote(),PriceResponse.from(point.getLegPrice(),point.getTransportCostSource(),point.getCurrency()));
         }
     }
 }

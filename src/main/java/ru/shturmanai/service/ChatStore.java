@@ -374,7 +374,7 @@ public class ChatStore {
                 point.getAddress(),
                 point.getStartTime(),
                 point.getEndTime(),
-                point.getCostEstimate(),
+                null, // только серверный итог бюджета, без неоднозначной ставки
                 point.getDescription(),
                 transportText(point));
     }
@@ -384,8 +384,7 @@ public class ChatStore {
         if (point.getTransportMode() == null) return null;
         StringBuilder sb = new StringBuilder(TransportLabels.label(point.getTransportMode()));
         if (point.getTransportMinutes() != null) sb.append(", ").append(point.getTransportMinutes()).append(" мин");
-        if (point.getTransportCost() != null && point.getTransportCost().signum() > 0)
-            sb.append(", ").append(point.getTransportCost().setScale(0, RoundingMode.HALF_UP).toPlainString()).append(" ₽");
+
         if (point.getTransportNote() != null && !point.getTransportNote().isBlank())
             sb.append(" — ").append(point.getTransportNote());
         return sb.toString();
@@ -467,6 +466,9 @@ public class ChatStore {
             return false;
         }
         TransportUpdate u = update.get();
+        if ((u.remove() || u.mode()!=null || u.minutes()!=null || u.note()!=null)
+                && budgetRecalculator.hasLinkedExpenses(point.getId(),ru.shturmanai.entity.BudgetArticleKind.TRANSPORT))
+            return false;
         if (u.remove()) {
             if (point.getTransportMode() != null) {
                 before.put("transport", transportText(point));
@@ -490,6 +492,7 @@ public class ChatStore {
             point.setTransportMode(u.mode());
             point.setTransportMinutes(u.minutes());
             point.setTransportCost(u.cost());
+            if (u.cost()==null) point.setTransportCostSource(null);
             point.setTransportNote(u.note());
             before.put("transport", old == null ? "—" : old);
             after.put("transport", transportText(point));

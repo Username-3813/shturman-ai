@@ -4,5 +4,6 @@ public enum BudgetCategory {
     FOOD,
     TICKETS,
     TRANSPORT,
+    ENTERTAINMENT,
     OTHER
 }

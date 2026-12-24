@@ -134,7 +134,7 @@ public class PdfExportRenderer {
             table.addCell(cell("Название", smallBold, HEADER_BACKGROUND));
             table.addCell(cell("Адрес", smallBold, HEADER_BACKGROUND));
             table.addCell(cell("Дорога", smallBold, HEADER_BACKGROUND));
-            table.addCell(cell("Цена за чел.", smallBold, HEADER_BACKGROUND));
+            table.addCell(cell("Цена на группу (оценка)", smallBold, HEADER_BACKGROUND));
             for (PdfExportData.Point point : day.points()) {
                 table.addCell(cell(timeText(point), small, null));
                 table.addCell(cell(point.name(), small, null));
@@ -155,7 +155,7 @@ public class PdfExportRenderer {
 
     /**
      * Итог дороги за день по участкам между точками: суммарное время в пути
-     * и стоимость проезда на человека. null — если участков дороги нет.
+     * и известная стоимость проезда на группу. null — если участков дороги нет.
      */
     private String dayTransportSummary(PdfExportData.Day day) {
         int minutes = 0;
@@ -175,7 +175,7 @@ public class PdfExportRenderer {
         }
         StringBuilder sb = new StringBuilder("Дорога за день: ").append(duration(minutes));
         if (cost.signum() > 0) {
-            sb.append(", ").append(money(cost)).append(" руб./чел.");
+            sb.append(", ").append(money(cost)).append(" руб. на группу (известная часть)");
         }
         return sb.toString();
     }

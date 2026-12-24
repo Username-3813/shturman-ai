@@ -94,15 +94,15 @@ public class ExportStore {
                         pointsByDay.getOrDefault(day.getId(), List.of()).stream()
                                 .map(point -> new PdfExportData.Point(
                                         point.getStartTime(), point.getEndTime(), point.getName(),
-                                        point.getAddress(), point.getCostEstimate(),
+                                        point.getAddress(), BudgetMath.groupPrice(trip,point,ru.shturmanai.entity.BudgetArticleKind.VISIT),
                                         transportText(point), point.getTransportMinutes(),
-                                        point.getTransportCost()))
+                                        BudgetMath.groupPrice(trip,point,ru.shturmanai.entity.BudgetArticleKind.TRANSPORT)))
                                 .toList()))
                 .toList();
 
         BudgetSnapshot budget = budgetRecalculator.recalculate(trip.getId(), false);
         Map<String, BigDecimal> byCategory = jsonMapper.readValue(
-                budget.getDetails(), new TypeReference<Map<String, BigDecimal>>() {
+                jsonMapper.readTree(budget.getDetails()).path("plannedByCategory").toString(), new TypeReference<Map<String, BigDecimal>>() {
                 });
 
         return Optional.of(new PdfExportData(
@@ -119,8 +119,7 @@ public class ExportStore {
         if (point.getTransportMode() == null) return null;
         StringBuilder sb = new StringBuilder(modeLabel(point.getTransportMode()));
         if (point.getTransportMinutes() != null) sb.append(", ").append(point.getTransportMinutes()).append(" мин");
-        if (point.getTransportCost() != null && point.getTransportCost().signum() > 0)
-            sb.append(", ").append(point.getTransportCost().setScale(0, java.math.RoundingMode.HALF_UP).toPlainString()).append(" руб.");
+
         if (point.getTransportNote() != null && !point.getTransportNote().isBlank())
             sb.append(" (").append(truncate(point.getTransportNote(), 60)).append(")");
         return sb.toString();

@@ -76,9 +76,13 @@ public class TripService {
 
     @Transactional
     public Trip create(Long userId, CreateTripRequest request) {
+        if(request.currency()!=null && !"RUB".equalsIgnoreCase(request.currency().trim())) throw new BadRequestException("Поддерживается только RUB");
         validateDates(request.startDate(), request.endDate());
         validateDuration(request.startDate(), request.endDate());
         validateTripLimit(userId);
+        int adults = request.adultsCount() != null ? request.adultsCount() : request.peopleCount();
+        int children = request.childrenCount() != null ? request.childrenCount() : 0;
+        if(adults<1 || children<0 || (long)adults+children>20) throw new BadRequestException("В группе от 1 до 20 человек, минимум один взрослый");
         GeocodeResult geo = geocodingClient.geocode(request.city());
 
         Trip trip = new Trip();
@@ -92,11 +96,10 @@ public class TripService {
         trip.setEndDate(request.endDate());
         trip.setBudget(request.budget());
         // Состав группы: взрослые и дети по отдельности (ФТ-065, ГТ-054)
-        int adults = request.adultsCount() != null ? request.adultsCount() : request.peopleCount();
-        int children = request.childrenCount() != null ? request.childrenCount() : 0;
         trip.setAdultsCount(adults);
         trip.setChildrenCount(children);
         trip.normalizeGroup();
+        if(trip.getPeopleCount()>20) throw new BadRequestException("В группе не больше 20 человек");
         trip.setCurrency(request.currency() == null ? "RUB" : request.currency().trim().toUpperCase(java.util.Locale.ROOT));
         trip.setPace(request.pace() == null ? ru.shturmanai.ai.Pace.MODERATE : request.pace().normalized());
         trip.setTransportPreference(request.transportPreference());
@@ -230,11 +233,18 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
     }
     if (request.adultsCount() != null || request.childrenCount() != null) {
         trip.normalizeGroup();
+        if(trip.getPeopleCount()>20) throw new BadRequestException("В группе не больше 20 человек");
     } else if (request.peopleCount() != null) {
-        trip.setPeopleCount(request.peopleCount());
+        int adults=request.peopleCount()-trip.getChildrenCount();
+        if(adults<1) throw new BadRequestException("В группе должен быть хотя бы один взрослый");
+        trip.setAdultsCount(adults);
+        trip.normalizeGroup();
+        if(trip.getPeopleCount()>20) throw new BadRequestException("В группе не больше 20 человек");
     }
     if (request.currency() != null && !request.currency().isBlank()) {
-        trip.setCurrency(request.currency().trim().toUpperCase(java.util.Locale.ROOT));
+        if(!"RUB".equalsIgnoreCase(request.currency().trim()) || !"RUB".equals(trip.getCurrency()))
+            throw new BadRequestException("Валюта поездки не меняется автоматически");
+        trip.setCurrency("RUB");
     }
     if (request.pace() != null) {
         trip.setPace(request.pace().normalized());

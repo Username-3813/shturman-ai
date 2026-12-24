@@ -119,13 +119,13 @@ public class SharedLinkService {
                                         point.getType().name(), point.getName(), point.getDescription(),
                                         point.getAddress(), point.getLatitude(), point.getLongitude(),
                                         point.getStartTime(), point.getEndTime(), point.getDurationMinutes(),
-                                        point.getCostEstimate(), point.getOrderIndex()))
+                                        BudgetMath.groupPrice(trip,point,ru.shturmanai.entity.BudgetArticleKind.VISIT), point.getOrderIndex()))
                                 .toList()))
                 .toList();
 
         BudgetSnapshot budget = budgetRecalculator.recalculate(trip.getId(), false);
         Map<String, BigDecimal> byCategory = jsonMapper.readValue(
-                budget.getDetails(), new TypeReference<Map<String, BigDecimal>>() {
+                jsonMapper.readTree(budget.getDetails()).path("plannedByCategory").toString(), new TypeReference<Map<String, BigDecimal>>() {
                 });
 
         return new GuestTripResponse(

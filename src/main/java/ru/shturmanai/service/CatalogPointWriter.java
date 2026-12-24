@@ -98,6 +98,9 @@ public class CatalogPointWriter {
             throw new BadRequestException("Сначала требуется подтверждённый объект 2ГИС");
         if (request.requiredPlace() != null) point.setRequiredPlace(request.requiredPlace());
         if (request.visited() != null) point.setVisited(request.visited());
+        if (Boolean.FALSE.equals(request.pinned()) && (budget.hasLinkedExpenses(pointId, BudgetArticleKind.VISIT)
+                || budget.hasLinkedExpenses(pointId, BudgetArticleKind.TRANSPORT)))
+            throw new ConflictException("К точке привязан расход. Сначала исправь связь расхода");
         if (request.pinned() != null) point.setPinned(request.pinned());
         if (request.exposure() != null) point.setExposure(request.exposure());
         trip.touchRoute();

@@ -3,6 +3,7 @@ package ru.shturmanai.export;
 import ru.shturmanai.ai.TransportLabels;
 import ru.shturmanai.ai.TransportMode;
 import ru.shturmanai.entity.DayPlan;
+import ru.shturmanai.entity.PriceTerms;
 import ru.shturmanai.entity.RoutePoint;
 import ru.shturmanai.entity.Trip;
 import org.springframework.stereotype.Component;
@@ -147,17 +148,31 @@ public class IcsCalendarBuilder {
         if (point.getTransportMode() != null) {
             description.append("\nДорога: ").append(transportLabel(point.getTransportMode()));
             if (point.getTransportMinutes() != null) description.append(", ").append(point.getTransportMinutes()).append(" мин");
-            if (point.getTransportCost() != null && point.getTransportCost().signum() > 0) {
-                description.append(", ").append(point.getTransportCost().stripTrailingZeros().toPlainString()).append(" ₽");
+            if (point.getTransportCost() != null) {
+                description.append(", ").append(priceText(point.getTransportCost(), point.getLegPrice(), point.getCurrency()));
             }
             if (point.getTransportNote() != null && !point.getTransportNote().isBlank()) {
                 description.append(" — ").append(point.getTransportNote());
             }
         }
-        if (point.getCostEstimate() != null && point.getCostEstimate().signum() > 0) {
-            description.append("\nЦена: ").append(point.getCostEstimate().stripTrailingZeros().toPlainString()).append(" ₽/чел.");
+        if (point.getCostEstimate() != null) {
+            description.append("\nЦена: ").append(priceText(point.getCostEstimate(), point.getVisitPrice(), point.getCurrency()));
         }
         return description.toString();
+    }
+
+    private String priceText(BigDecimal amount, PriceTerms terms, String currency) {
+        String unit = terms.getUnit() == PriceTerms.Unit.PER_GROUP ? "/группу" : "/взр.";
+        String currencyLabel = "RUB".equals(currency) ? "₽" : currency;
+        StringBuilder text = new StringBuilder(amount.stripTrailingZeros().toPlainString())
+                .append(" ").append(currencyLabel).append(unit);
+        if (terms.getUnit() == PriceTerms.Unit.PER_PERSON && terms.getChildRate() != null) {
+            text.append(", ").append(terms.getChildRate().stripTrailingZeros().toPlainString())
+                    .append(" ").append(currencyLabel).append("/реб.");
+        }
+        text.append(terms.getQuality() == PriceTerms.Quality.CONFIRMED
+                ? " (по источнику владельца)" : " (оценка)");
+        return text.toString();
     }
 
     /** Русское название вида транспорта; незнакомое значение отдаётся как есть. */

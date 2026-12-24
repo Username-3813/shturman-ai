@@ -69,6 +69,8 @@ public class RoutePointService {
             throw new BadRequestException("Подсказка не длиннее 255 символов");
         }
         RoutePoint point = loadPoint(pointId, tripId);
+        if (budgetRecalculator.hasLinkedExpenses(pointId,ru.shturmanai.entity.BudgetArticleKind.TRANSPORT))
+            throw new BadRequestException("К переезду привязан расход. Сначала исправь связь расхода");
         point.setManualTransport(true);
         point.setTransportMode(request.mode());
         point.setTransportMinutes(request.minutes());
@@ -86,6 +88,8 @@ public class RoutePointService {
     public PointResponse clearTransport(Long userId, Long tripId, Long pointId) {
         var trip = tripService.lockOwnedEditable(userId, tripId);
         RoutePoint point = loadPoint(pointId, tripId);
+        if (budgetRecalculator.hasLinkedExpenses(pointId,ru.shturmanai.entity.BudgetArticleKind.TRANSPORT))
+            throw new BadRequestException("К переезду привязан расход. Сначала исправь связь расхода");
         point.setManualTransport(true);
         point.setTransportMode(null);
         point.setTransportMinutes(null);

@@ -69,6 +69,21 @@ public class Expense {
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
 
+    @Column(name="route_point_id")
+    private Long routePointId;
+    @Enumerated(EnumType.STRING)
+    @Column(name="article_kind",length=16)
+    private BudgetArticleKind articleKind;
+    @Column(name="settles_article",nullable=false)
+    private boolean settlesArticle;
+
+    public Long getRoutePointId() { return routePointId; }
+    public void setRoutePointId(Long value) { routePointId=value; }
+    public BudgetArticleKind getArticleKind() { return articleKind; }
+    public void setArticleKind(BudgetArticleKind value) { articleKind=value; }
+    public boolean isSettlesArticle() { return settlesArticle; }
+    public void setSettlesArticle(boolean value) { settlesArticle=value; }
+
     /** Источник записи фактического расхода. */
     public enum ExpenseSource { MANUAL, CHAT }
 

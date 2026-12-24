@@ -45,6 +45,7 @@ class BudgetRecalculatorTest {
     @Mock private DayPlanRepository dayPlanRepository;
     @Mock private ExpenseRepository expenseRepository;
     @Mock private BudgetSnapshotRepository snapshotRepository;
+    @Mock private BudgetLimitsStore limits;
 
     private Trip trip;
     private BudgetRecalculator recalculator;
@@ -54,7 +55,7 @@ class BudgetRecalculatorTest {
     void setUp() throws Exception {
         jsonMapper = JsonMapper.builder().build();
         recalculator = new BudgetRecalculator(tripRepository, routePointRepository,
-                dayPlanRepository, expenseRepository, snapshotRepository, jsonMapper);
+                dayPlanRepository, expenseRepository, snapshotRepository, jsonMapper, limits);
         trip = new Trip();
         trip.setId(1L);
         trip.setBudget(new BigDecimal("10000.00"));
@@ -62,10 +63,11 @@ class BudgetRecalculatorTest {
         trip.setAdultsCount(2);
         trip.setChildrenCount(0);
         trip.setCurrency("RUB");
+        lenient().when(limits.find(1L)).thenReturn(java.util.Map.of());
         lenient().when(expenseRepository.findByTripIdOrderByCreatedAtDesc(1L)).thenReturn(List.of());
         lenient().when(snapshotRepository.findFirstByTripIdOrderByIdDesc(1L)).thenReturn(Optional.empty());
         lenient().when(snapshotRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        lenient().when(tripRepository.findById(1L)).thenReturn(Optional.of(trip));
+        lenient().when(tripRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(trip));
         lenient().when(routePointRepository.findByDayPlanTripIdOrderByOrder(1L)).thenReturn(List.of());
     }
 
@@ -150,7 +152,7 @@ class BudgetRecalculatorTest {
     }
 
     @Test
-    @DisplayName("факт учитывается в остатке, прогноз не дублирует оплаченное (0.5)")
+    @DisplayName("расход без связи учитывается отдельно от плана (0.5)")
     void factAndForecast() {
         when(routePointRepository.findByDayPlanTripIdOrderByOrder(1L))
                 .thenReturn(List.of(point(PointType.ATTRACTION, "500.00")));
@@ -158,7 +160,7 @@ class BudgetRecalculatorTest {
                 .thenReturn(List.of(expense(BudgetCategory.TICKETS, "500.00")));
 
         BudgetSnapshot snapshot = recalculator.recalculate(1L, false);
-        // Факт 500, план 1000 (та же статья оплачена, но план показывает оценку) → прогноз 1500, остаток 9500
+        // Факт 500, план 1000 (расход не привязан к плановой статье) → прогноз 1500, остаток 9500
         assertThat(snapshot.getPlannedExpenses()).isEqualByComparingTo("1500.00");
         assertThat(snapshot.getRemaining()).isEqualByComparingTo("9500.00");
     }

@@ -118,6 +118,12 @@ public class Trip {
     @Column(name = "budget_confirmed_at")
     private LocalDateTime budgetConfirmedAt;
 
+    @Column(name="budget_confirmed_signature",length=64)
+    private String budgetConfirmedSignature;
+
+    public String getBudgetConfirmedSignature() { return budgetConfirmedSignature; }
+    public void setBudgetConfirmedSignature(String signature) { budgetConfirmedSignature=signature; }
+
     /** Пересчитывает peopleCount из состава группы (взрослые + дети). */
     public void normalizeGroup() {
         if (adultsCount < 1) adultsCount = 1;

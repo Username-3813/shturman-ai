@@ -462,6 +462,70 @@ class GenerationQueueIntegrationTest {
                 """, Long.class, user);
     }
 
+    private ru.shturmanai.service.BudgetService tripBudget() {
+        return app.getBean(ru.shturmanai.service.BudgetService.class);
+    }
+    private long budgetPoint(long trip) {
+        long day=jdbc.queryForObject("INSERT INTO day_plans(trip_id,day_number,date,created_at,updated_at) VALUES (?,1,'2027-05-10',NOW(),NOW()) RETURNING id",Long.class,trip);
+        return jdbc.queryForObject("""
+                INSERT INTO route_points(day_plan_id,type,name,order_index,source,cost_source,currency,created_at,updated_at)
+                VALUES(?,'ATTRACTION','Музей',1,'USER','ESTIMATE','RUB',NOW(),NOW()) RETURNING id
+                """,Long.class,day);
+    }
+    private ru.shturmanai.dto.request.UpdatePriceRequest confirmedPrice(long trip,String amount) {
+        return new ru.shturmanai.dto.request.UpdatePriceRequest(routeVersion(trip),
+                ru.shturmanai.entity.PriceTerms.Quality.CONFIRMED,ru.shturmanai.entity.PriceTerms.Unit.PER_GROUP,
+                new java.math.BigDecimal(amount),null,"Прайс музея",java.time.LocalDate.of(2026,1,1));
+    }
+    @Test
+    void budgetPricesPaymentsLimitsAndProtectionUsePostgres() {
+        long owner=user(), trip=trip(owner), point=budgetPoint(trip);
+        var service=tripBudget();
+        var price=service.setPrice(owner,trip,point,ru.shturmanai.entity.BudgetArticleKind.VISIT,confirmedPrice(trip,"1000"));
+        assertEquals(0,new java.math.BigDecimal("1000").compareTo(price.forecast()));
+        assertEquals("CONFIRMED",jdbc.queryForObject("SELECT visit_price_quality FROM route_points WHERE id=?",String.class,point));
+        service.setLimit(owner,trip,ru.shturmanai.entity.BudgetCategory.TICKETS,routeVersion(trip),new java.math.BigDecimal("999"));
+        var request=new ru.shturmanai.service.BudgetService.ExpenseRequest(ru.shturmanai.entity.BudgetCategory.TICKETS,
+                new java.math.BigDecimal("300"),null,"Аванс",point,ru.shturmanai.entity.BudgetArticleKind.VISIT,false,null);
+        var expense=service.addExpense(owner,trip,request,ru.shturmanai.entity.Expense.ExpenseSource.MANUAL);
+        var b=service.get(owner,trip);
+        assertEquals(0,new java.math.BigDecimal("1000").compareTo(b.forecast()));
+        assertEquals(0,new java.math.BigDecimal("700").compareTo(b.breakdown().unpaidKnown()));
+        assertTrue(b.breakdown().categories().get(ru.shturmanai.entity.BudgetCategory.TICKETS).exceedsLimit());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->app.getBean(ru.shturmanai.service.CatalogPointWriter.class)
+                .updateFlags(owner,trip,point,new ru.shturmanai.dto.request.UpdatePointFlagsRequest(routeVersion(trip),null,null,false)));
+        service.deleteExpense(owner,trip,expense.id());
+        assertEquals(0,service.get(owner,trip).factTotal().signum());
+    }
+    @Test
+    void budgetConfirmationIsBoundToRevisionAndCannotConfirmRed() {
+        long owner=user(),trip=trip(owner),point=budgetPoint(trip);
+        var service=tripBudget();
+        var orange=service.setPrice(owner,trip,point,ru.shturmanai.entity.BudgetArticleKind.VISIT,confirmedPrice(trip,"10500"));
+        assertTrue(orange.requiresOwnerConfirmation());
+        assertFalse(service.confirm(owner,trip,orange.revision()).requiresOwnerConfirmation());
+        var changed=service.setPrice(owner,trip,point,ru.shturmanai.entity.BudgetArticleKind.VISIT,confirmedPrice(trip,"10600"));
+        assertTrue(changed.requiresOwnerConfirmation());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.confirm(owner,trip,orange.revision()));
+        var red=service.setPrice(owner,trip,point,ru.shturmanai.entity.BudgetArticleKind.VISIT,confirmedPrice(trip,"11000.01"));
+        assertEquals("RED",red.state());
+        assertThrows(BadRequestException.class,()->service.confirm(owner,trip,red.revision()));
+    }
+    @Test
+    void budgetRejectsOtherOwnerStaleRouteAndUnsubstantiatedPrice() {
+        long owner=user(),trip=trip(owner),point=budgetPoint(trip);
+        long other=user();var service=tripBudget();
+        var kind=ru.shturmanai.entity.BudgetArticleKind.VISIT;
+        var valid=confirmedPrice(trip,"1000");
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.setPrice(other,trip,point,kind,valid));
+        var unsupported=new ru.shturmanai.dto.request.UpdatePriceRequest(routeVersion(trip),
+                ru.shturmanai.entity.PriceTerms.Quality.CONFIRMED,ru.shturmanai.entity.PriceTerms.Unit.PER_GROUP,
+                new java.math.BigDecimal("1000"),null,null,null);
+        assertThrows(BadRequestException.class,()->service.setPrice(owner,trip,point,kind,unsupported));
+        service.setPrice(owner,trip,point,kind,valid);
+        assertThrows(ru.shturmanai.exception.RouteChangedException.class,()->service.setPrice(owner,trip,point,kind,valid));
+    }
+
     private String key() { return UUID.randomUUID().toString(); }
     private int quota(long user) {
         return counter(user, "FULL_GENERATION");

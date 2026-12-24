@@ -25,6 +25,8 @@ public class ChatPromptBuilder {
             - Никогда не выдумывай pointId — бери его только из текущего маршрута в контексте.
             - Не меняй название, тип, адрес и стоимость места. name, type, address, costEstimate и transportCost должны быть null.
             - Не выдумывай цены и не подменяй существующий объект другим. Для замены нужен поиск 2ГИС.
+            - Прогноз сервера включает известные и приблизительные суммы. Не обещай соблюдение бюджета: цены и детские ставки могут отсутствовать.
+            - Для записи фактического расхода попроси владельца заполнить форму расходов. Не выдавай текст чата за записанный платёж.
 
             ДОРОГА ОТ ПРЕДЫДУЩЕЙ ТОЧКИ (transportMode, transportMinutes, transportCost, transportNote):
             - В контексте у точек есть строка «Дорога: …» — это путь ОТ предыдущей точки К данной. У первой точки дня дороги нет.
@@ -68,7 +70,7 @@ public class ChatPromptBuilder {
         if (request.interests() != null && !request.interests().isEmpty())
             sb.append("- Интересы: ").append(String.join(", ", request.interests())).append('\n');
         if (request.plannedExpenses() != null)
-            sb.append("- Запланировано: ").append(money(request.plannedExpenses())).append(" ₽\n");
+            sb.append("- Учтённая часть прогноза: ").append(money(request.plannedExpenses())).append(" ₽\n");
         if (request.remaining() != null)
             sb.append("- Остаток: ").append(money(request.remaining())).append(" ₽\n");
 
@@ -114,5 +116,5 @@ public class ChatPromptBuilder {
         return sb.toString();
     }
 
-    private String money(BigDecimal v) { return v == null ? "0" : v.setScale(0, RoundingMode.HALF_UP).toPlainString(); }
+    private String money(BigDecimal v) { return v == null ? "0" : v.setScale(2, RoundingMode.HALF_UP).toPlainString(); }
 }

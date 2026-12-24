@@ -10,5 +10,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
 
     List<Expense> findByTripIdOrderByCreatedAtDesc(Long tripId);
 
+    boolean existsByRoutePointIdAndArticleKind(Long routePointId, ru.shturmanai.entity.BudgetArticleKind articleKind);
+
     Optional<Expense> findByIdAndTripId(Long id, Long tripId);
 }

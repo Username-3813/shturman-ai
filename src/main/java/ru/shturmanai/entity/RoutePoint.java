@@ -6,6 +6,8 @@ import jakarta.persistence.Column;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import jakarta.persistence.Entity;
+import jakarta.persistence.Embedded;
+import jakarta.persistence.AttributeOverride;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -134,6 +136,22 @@ public class RoutePoint {
     @Enumerated(EnumType.STRING)
     @Column(name = "transport_cost_source", length = 20)
     private CostSource transportCostSource;
+
+    @Embedded
+    @AttributeOverride(name="quality",column=@Column(name="visit_price_quality",nullable=false,length=16))
+    @AttributeOverride(name="unit",column=@Column(name="visit_price_unit",nullable=false,length=16))
+    @AttributeOverride(name="childRate",column=@Column(name="visit_child_rate",precision=12,scale=2))
+    @AttributeOverride(name="reference",column=@Column(name="visit_price_reference",length=500))
+    @AttributeOverride(name="checkedOn",column=@Column(name="visit_price_checked_on"))
+    private PriceTerms visitPrice=PriceTerms.unknown();
+
+    @Embedded
+    @AttributeOverride(name="quality",column=@Column(name="leg_price_quality",nullable=false,length=16))
+    @AttributeOverride(name="unit",column=@Column(name="leg_price_unit",nullable=false,length=16))
+    @AttributeOverride(name="childRate",column=@Column(name="leg_child_rate",precision=12,scale=2))
+    @AttributeOverride(name="reference",column=@Column(name="leg_price_reference",length=500))
+    @AttributeOverride(name="checkedOn",column=@Column(name="leg_price_checked_on"))
+    private PriceTerms legPrice=PriceTerms.unknown();
 
     @Column(name = "order_index", nullable = false)
     private int orderIndex;
@@ -276,6 +294,9 @@ public class RoutePoint {
 
     public void setTransportCost(BigDecimal transportCost) {
         this.transportCost = transportCost;
+        this.legPrice=transportCost==null?PriceTerms.unknown():PriceTerms.approximate(PriceTerms.transportUnit(transportMode));
+        if (transportCost==null) this.transportCostSource=null;
+        else if (this.transportCostSource==null) this.transportCostSource=CostSource.ESTIMATE;
     }
 
     public String getTransportNote() {
@@ -292,7 +313,14 @@ public class RoutePoint {
 
     public void setCostEstimate(BigDecimal costEstimate) {
         this.costEstimate = costEstimate;
+        this.visitPrice=costEstimate==null?PriceTerms.unknown():PriceTerms.approximate(PriceTerms.Unit.PER_PERSON);
+        if (costEstimate==null) this.costSource=CostSource.ESTIMATE;
     }
+
+    public PriceTerms getVisitPrice() { return visitPrice; }
+    public void setVisitPrice(PriceTerms terms) { this.visitPrice=terms; }
+    public PriceTerms getLegPrice() { return legPrice; }
+    public void setLegPrice(PriceTerms terms) { this.legPrice=terms; }
 
     public CostSource getCostSource() { return costSource; }
     public void setCostSource(CostSource costSource) { this.costSource = costSource; }

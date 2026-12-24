@@ -26,10 +26,10 @@ public class BudgetSnapshot {
     @Column(name = "total_budget", nullable = false, precision = 12, scale = 2)
     private BigDecimal totalBudget;
 
-    @Column(name = "planned_expenses", nullable = false, precision = 12, scale = 2)
+    @Column(name = "planned_expenses", nullable = false, precision = 24, scale = 2)
     private BigDecimal plannedExpenses;
 
-    @Column(nullable = false, precision = 12, scale = 2)
+    @Column(nullable = false, precision = 24, scale = 2)
     private BigDecimal remaining;
 
     @Column(name = "calculated_at", nullable = false)

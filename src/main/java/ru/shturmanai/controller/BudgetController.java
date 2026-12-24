@@ -19,6 +19,13 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import ru.shturmanai.service.IdempotencyService;
+import ru.shturmanai.entity.BudgetCategory;
+import ru.shturmanai.entity.BudgetArticleKind;
+import ru.shturmanai.dto.request.UpdatePriceRequest;
+import java.math.BigDecimal;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -36,8 +43,9 @@ public class BudgetController {
 
     private final BudgetService budgetService;
 
-    public BudgetController(BudgetService budgetService) {
-        this.budgetService = budgetService;
+    private final IdempotencyService idem;
+    public BudgetController(BudgetService budgetService,IdempotencyService idem) {
+        this.budgetService = budgetService;this.idem=idem;
     }
 
     @GetMapping("/budget")
@@ -66,7 +74,7 @@ public class BudgetController {
     @PostMapping("/budget/confirm")
     @Operation(summary = "Подтверждение превышения (ORANGE)",
             description = "Владелец подтверждает превышение до 10% (ТЗ 0.5, V5-05). "
-                    + "При RED подтверждение не проходит: маршрут остаётся черновиком")
+                    + "При RED подтверждение не проходит")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Состояние бюджета после подтверждения"),
             @ApiResponse(responseCode = "400", description = "Превышение более 10% — подтверждение невозможно"),
@@ -74,8 +82,23 @@ public class BudgetController {
     })
     public ResponseEntity<BudgetResponse> confirm(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
-            @PathVariable Long tripId) {
-        return ResponseEntity.ok(budgetService.confirm(authUser.id(), tripId));
+            @PathVariable Long tripId,@RequestBody ConfirmRequest request) {
+        return ResponseEntity.ok(budgetService.confirm(authUser.id(), tripId,request.expectedBudgetRevision()));
+    }
+
+    public record ConfirmRequest(String expectedBudgetRevision) {}
+    public record LimitRequest(Long expectedRouteVersion,BigDecimal amount) {}
+
+    @PutMapping("/budget/limits/{category}")
+    public BudgetResponse limit(@AuthenticationPrincipal AuthUser auth,@PathVariable Long tripId,
+            @PathVariable BudgetCategory category,@RequestBody LimitRequest request) {
+        return budgetService.setLimit(auth.id(),tripId,category,request.expectedRouteVersion(),request.amount());
+    }
+
+    @PutMapping("/budget/points/{pointId}/{kind}/price")
+    public BudgetResponse price(@AuthenticationPrincipal AuthUser auth,@PathVariable Long tripId,
+            @PathVariable Long pointId,@PathVariable BudgetArticleKind kind,@RequestBody UpdatePriceRequest request) {
+        return budgetService.setPrice(auth.id(),tripId,pointId,kind,request);
     }
 
     // ------------------------------------------------------------------
@@ -102,10 +125,14 @@ public class BudgetController {
     public ResponseEntity<ExpenseResponse> addExpense(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
             @PathVariable Long tripId,
-            @Valid @RequestBody ExpenseRequest request) {
+            @Valid @RequestBody ExpenseRequest request,
+            @RequestHeader(value="Idempotency-Key",required=false) String key) {
+        budgetService.assertOwner(authUser.id(),tripId);
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(budgetService.addExpense(authUser.id(), tripId, request,
-                        ru.shturmanai.entity.Expense.ExpenseSource.MANUAL));
+                .body(idem.execute(authUser.id(),"POST:/trips/expenses",key,
+                        new IdempotencyService.TargetRequest(tripId,request),ExpenseResponse.class,201,
+                        ()->budgetService.addExpense(authUser.id(),tripId,request,
+                                ru.shturmanai.entity.Expense.ExpenseSource.MANUAL)).value());
     }
 
     @PatchMapping("/expenses/{expenseId}")

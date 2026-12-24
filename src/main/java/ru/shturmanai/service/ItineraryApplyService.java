@@ -212,6 +212,7 @@ public class ItineraryApplyService {
                 if (old != null && old.getCostSource() == ru.shturmanai.entity.CostSource.MANUAL) {
                     point.setCostEstimate(old.getCostEstimate());
                     point.setCostSource(old.getCostSource());
+                    point.setVisitPrice(old.getVisitPrice().copy());
                 }
                 if (validPoint.transportFromPrevious() != null) {
                     point.setTransportMode(validPoint.transportFromPrevious().mode());

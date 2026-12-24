@@ -76,7 +76,7 @@ export function createTripMap(root, trip) {
             else if (legCost > 0) legParts.push(legCost.toLocaleString('ru-RU') + ' ₽');
             rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid ${mode.icon}" style="color:#94a3b8"></i> Дорога сюда: ${esc(legParts.join(' · '))}</div>`);
         }
-        rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid fa-wallet" style="color:#94a3b8"></i> ${cost == null ? 'Цена неизвестна' : cost > 0 ? esc(Number(cost).toLocaleString('ru-RU')) + ' ₽ / чел.' : 'Бесплатно'}</div>`);
+        rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid fa-wallet" style="color:#94a3b8"></i> ${cost == null ? 'Цена неизвестна' : esc(Number(cost).toLocaleString('ru-RU')) + (point.visitPrice?.unit === 'PER_GROUP' ? ' ₽ за группу' : ' ₽ / взрослого') + (point.visitPrice?.quality === 'APPROXIMATE' ? ' (оценка)' : '')}</div>`);
         popup = new mapgl.Popup(map, {
             coordinates: pos,
             content: `<div style="font-family:inherit;min-width:170px;max-width:240px;padding:10px 12px">

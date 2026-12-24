@@ -23,7 +23,7 @@ function legTotals(points) {
             legs++;
             minutes += Number(leg.minutes || 0);
             if (leg.cost == null) missing++;
-            else if (['CAR', 'TAXI'].includes(leg.mode)) groupCost += Number(leg.cost);
+            else if ((leg.price ? leg.price.unit === 'PER_GROUP' : ['CAR', 'TAXI'].includes(leg.mode))) groupCost += Number(leg.cost);
             else cost += Number(leg.cost);
         }
     });
@@ -46,7 +46,7 @@ function transportStrip(point, ctx, index) {
         const parts = [mode.label];
         if (leg.minutes) parts.push(leg.minutes + ' мин');
         if (leg.cost == null) parts.push('Цена неизвестна');
-        else parts.push(formatMoney(leg.cost) + (['TAXI', 'CAR'].includes(leg.mode) ? ' за группу' : ' / чел.'));
+        else parts.push(formatMoney(leg.cost) + ((leg.price ? leg.price.unit === 'PER_GROUP' : ['TAXI', 'CAR'].includes(leg.mode)) ? ' за группу' : ' / чел.'));
         return `
     <div class="flex items-center gap-2 border-b border-dashed border-slate-200 bg-slate-50/70 px-5 py-2 text-xs text-slate-500">
         <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-brand-600 shadow-sm">
@@ -205,8 +205,8 @@ function pointCard(point, day, showPhotos) {
     let time = 'Без времени';
     if (point.startTime) time = point.endTime ? `${point.startTime} - ${point.endTime}` : point.startTime;
     const cost = Number(point.costEstimate);
-    let costText = point.costEstimate == null ? 'Цена неизвестна' : 'Бесплатно';
-    if (cost > 0) costText = `${formatMoney(cost)} за человека`;
+    let costText = point.costEstimate == null ? 'Цена неизвестна' : `${formatMoney(cost)} ${point.visitPrice?.unit === 'PER_GROUP' ? 'за группу' : 'за взрослого'}`;
+    if (point.visitPrice?.quality === 'APPROXIMATE' && point.costEstimate != null) costText += ' (оценка)';
 
     return `
     <div class="flex gap-3 p-4 pb-2">

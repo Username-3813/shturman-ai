@@ -4,6 +4,7 @@ import ru.shturmanai.ai.TransportMode;
 import ru.shturmanai.entity.DayPlan;
 import ru.shturmanai.entity.PointSource;
 import ru.shturmanai.entity.PointType;
+import ru.shturmanai.entity.PriceTerms;
 import ru.shturmanai.entity.RoutePoint;
 import ru.shturmanai.entity.Trip;
 import org.junit.jupiter.api.DisplayName;
@@ -155,9 +156,20 @@ class IcsCalendarBuilderTest {
         point.setTransportNote("фиолетовая ветка до ст. «Кремлёвская»");
         String ics = builder.build(trip, List.of(day), Map.of(10L, List.of(point)), InstantStub.now());
         String unfolded = ics.replace("\r\n ", "");
-        assertThat(unfolded).contains("Главный музей города\\n\\nДорога: метро\\, 15 мин\\, 60 ₽ — фиолетовая ветка до ст. «Кремлёвская»");
-        assertThat(unfolded).contains("Цена: 150 ₽/чел.");
+        assertThat(unfolded).contains("Главный музей города\\n\\nДорога: метро\\, 15 мин\\, 60 ₽/взр. (оценка) — фиолетовая ветка до ст. «Кремлёвская»");
+        assertThat(unfolded).contains("Цена: 150 ₽/взр. (оценка)");
         assertThat(unfolded).doesNotContain("METRO");
+
+        point.setVisitPrice(new PriceTerms(PriceTerms.Quality.CONFIRMED, PriceTerms.Unit.PER_PERSON,
+                BigDecimal.ZERO, "Прайс музея", LocalDate.of(2026, 4, 20)));
+        point.setTransportMode(TransportMode.TAXI);
+        point.setTransportCost(new BigDecimal("400"));
+        point.setLegPrice(new PriceTerms(PriceTerms.Quality.CONFIRMED, PriceTerms.Unit.PER_GROUP,
+                null, "Тариф перевозчика", LocalDate.of(2026, 4, 20)));
+        String confirmed = builder.build(trip, List.of(day), Map.of(10L, List.of(point)), InstantStub.now())
+                .replace("\r\n ", "");
+        assertThat(confirmed).contains("400 ₽/группу (по источнику владельца)");
+        assertThat(confirmed).contains("Цена: 150 ₽/взр.\\, 0 ₽/реб. (по источнику владельца)");
     }
 
     @Test

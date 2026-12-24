@@ -35,6 +35,6 @@ public record BudgetResponse(
         @Schema(description = "Подпись полноты расчёта, например «Известно 7 из 9 статей»") String knownShares,
 
         @Schema(description = "Предупреждения: BUDGET_EXCEEDED, COST_UNKNOWN и др.") List<String> warnings,
-        @Schema(description = "Время расчёта, UTC") Instant calculatedAt
+        @Schema(description = "Время расчёта, UTC") Instant calculatedAt, String revision, boolean forecastOverBudget, BudgetBreakdown breakdown
 ) {
 }

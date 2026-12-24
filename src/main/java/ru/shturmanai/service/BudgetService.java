@@ -2,241 +2,235 @@ package ru.shturmanai.service;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import ru.shturmanai.dto.response.BudgetResponse;
-import ru.shturmanai.dto.response.ExpenseResponse;
-import ru.shturmanai.entity.BudgetSnapshot;
-import ru.shturmanai.entity.BudgetState;
-import ru.shturmanai.entity.Expense;
-import ru.shturmanai.entity.Trip;
-import ru.shturmanai.exception.BadRequestException;
-import ru.shturmanai.exception.ForbiddenException;
-import ru.shturmanai.exception.NotFoundException;
-import ru.shturmanai.repository.BudgetSnapshotRepository;
-import ru.shturmanai.repository.DayPlanRepository;
-import ru.shturmanai.repository.ExpenseRepository;
-import ru.shturmanai.service.BudgetRecalculator.BudgetCalculation;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
-
+import ru.shturmanai.dto.request.UpdatePriceRequest;
+import ru.shturmanai.dto.response.*;
+import ru.shturmanai.entity.*;
+import ru.shturmanai.exception.*;
+import ru.shturmanai.repository.*;
 import java.math.BigDecimal;
-import java.time.Instant;
-import java.time.ZoneOffset;
-import java.util.List;
-import java.util.Map;
+import java.time.*;
+import java.util.*;
 
-/**
- * Бюджет поездки по ТЗ 5.0 (раздел 0.5): пороги 90/100/110%, известные и
- * неизвестные статьи, фактические расходы, подтверждение владельца при
- * превышении до 10%. Просмотр доступен участникам, изменения — только
- * владельцу (0.7). Бюджетный модуль не зависит от UI (11.4).
- */
 @Service
 public class BudgetService {
+    private static final BigDecimal MAX=new BigDecimal("9999999999.99");
+    private final TripAccessService access;
+    private final TripRepository trips;
+    private final BudgetRecalculator calculator;
+    private final DayPlanRepository days;
+    private final RoutePointRepository points;
+    private final ExpenseRepository expenses;
+    private final BudgetLimitsStore limits;
+    private final AuditService audit;
 
-    private final TripAccessService accessService;
-    private final BudgetRecalculator recalculator;
-    private final BudgetSnapshotRepository snapshotRepository;
-    private final DayPlanRepository dayPlanRepository;
-    private final ExpenseRepository expenseRepository;
-    private final AuditService auditService;
-    private final JsonMapper jsonMapper;
-
-    public BudgetService(TripAccessService accessService,
-                         BudgetRecalculator recalculator,
-                         BudgetSnapshotRepository snapshotRepository,
-                         DayPlanRepository dayPlanRepository,
-                         ExpenseRepository expenseRepository,
-                         AuditService auditService,
-                         JsonMapper jsonMapper) {
-        this.accessService = accessService;
-        this.recalculator = recalculator;
-        this.snapshotRepository = snapshotRepository;
-        this.dayPlanRepository = dayPlanRepository;
-        this.expenseRepository = expenseRepository;
-        this.auditService = auditService;
-        this.jsonMapper = jsonMapper;
-    }
-
-    /** Просмотр бюджета — доступен владельцу и участникам (0.7). */
-    @Transactional
-    public BudgetResponse get(Long userId, Long tripId) {
-        accessService.readable(userId, tripId);
-        BudgetCalculation calc = recalculator.recalculateDetailed(tripId, false);
-        return toResponse(calc);
-    }
-
-    /** Принудительный пересчёт — только владелец (0.7). */
-    @Transactional
-    public BudgetResponse recalculate(Long userId, Long tripId) {
-        accessService.editable(userId, tripId);
-        return toResponse(recalculator.recalculateDetailed(tripId, true));
-    }
-
-    /**
-     * Подтверждение владельца при ORANGE (0.5: «Запросить подтверждение владельца»,
-     * V5-05). При RED подтверждение не проходит: нужно изменение условий
-     * и пересчёт, до этого маршрут остаётся черновиком.
-     */
-    @Transactional
-    public BudgetResponse confirm(Long userId, Long tripId) {
-        Trip trip = accessService.editable(userId, tripId);
-        BudgetCalculation calc = recalculator.recalculateDetailed(tripId, true);
-        if (calc.state() == BudgetState.RED) {
-            throw new BadRequestException(
-                    "Превышение более 10%: подтверждение не проходит, измените условия маршрута");
-        }
-        if (calc.state() == BudgetState.ORANGE) {
-            trip.setBudgetConfirmedAt(java.time.LocalDateTime.now(ZoneOffset.UTC));
-            auditService.record(userId, ru.shturmanai.entity.AuditEvent.ActorType.USER,
-                    "BUDGET_EXCEED_CONFIRMED", "TRIP", tripId,
-                    Map.of("state", calc.state().name()));
-        }
-        return toResponse(calc);
-    }
-
-    // ------------------------------------------------------------------
-    // Фактические расходы (0.5: владелец вводит, исправляет и удаляет)
-    // ------------------------------------------------------------------
-
-    @Transactional(readOnly = true)
-    public List<ExpenseResponse> expenses(Long userId, Long tripId) {
-        accessService.readable(userId, tripId);
-        return expenseRepository.findByTripIdOrderByCreatedAtDesc(tripId).stream()
-                .map(ExpenseResponse::from)
-                .toList();
+    public BudgetService(TripAccessService access,TripRepository trips,BudgetRecalculator calculator,
+                         DayPlanRepository days,RoutePointRepository points,ExpenseRepository expenses,
+                         BudgetLimitsStore limits,AuditService audit) {
+        this.access=access;this.trips=trips;this.calculator=calculator;this.days=days;this.points=points;
+        this.expenses=expenses;this.limits=limits;this.audit=audit;
     }
 
     @Transactional
-    public ExpenseResponse addExpense(Long userId, Long tripId, ExpenseRequest request, Expense.ExpenseSource source) {
-        Trip trip = accessService.editable(userId, tripId);
-        if (request.amount() == null || request.amount().signum() <= 0) {
-            throw new BadRequestException("Сумма расхода должна быть положительной");
+    public BudgetResponse get(Long user,Long tripId) {
+        lock(tripId);access.readable(user,tripId);
+        return response(calculator.recalculateDetailed(tripId,false));
+    }
+    @Transactional
+    public BudgetResponse recalculate(Long user,Long tripId) {
+        owner(user,tripId);return response(calculator.recalculateDetailed(tripId,true));
+    }
+    @Transactional
+    public BudgetResponse confirm(Long user,Long tripId,String expectedRevision) {
+        Trip trip=owner(user,tripId);
+        var calc=calculator.recalculateDetailed(tripId,false);
+        if (!calc.revision().equals(expectedRevision)) throw new ConflictException("Бюджет изменился. Обнови расчёт");
+        if (calc.state()!=BudgetState.ORANGE)
+            throw new BadRequestException("Подтверждается только превышение бюджета до 10%");
+        if (calc.requiresOwnerConfirmation()) {
+            trip.setBudgetConfirmedAt(LocalDateTime.now(ZoneOffset.UTC));
+            trip.setBudgetConfirmedSignature(calc.revision());
+            audit.record(user,AuditEvent.ActorType.USER,"BUDGET_EXCEED_CONFIRMED","TRIP",tripId,
+                    Map.of("revision",calc.revision()));
         }
-        Expense expense = new Expense();
-        expense.setTripId(tripId);
-        expense.setCategory(request.category());
-        expense.setAmount(request.amount().setScale(2, java.math.RoundingMode.HALF_UP));
-        expense.setCurrency(trip.getCurrency());
-        expense.setNote(request.note());
-        expense.setSource(source);
-        expense.setCreatedBy(userId);
-        if (request.dayPlanId() != null) {
-            expense.setDay(dayPlanRepository.findByIdAndTripId(request.dayPlanId(), tripId)
-                    .orElseThrow(() -> new NotFoundException("День не найден")));
+        // В ответе и снимке подтверждение отражается сразу.
+        return response(calculator.recalculateDetailed(tripId,false));
+    }
+
+    @Transactional
+    public BudgetResponse setLimit(Long user,Long tripId,BudgetCategory category,Long expectedVersion,BigDecimal amount) {
+        Trip trip=owner(user,tripId);editable(trip);requireRub(trip);
+        CatalogPointService.checkVersion(trip,expectedVersion);
+        if (amount!=null) amount=validateAmount(amount,false);
+        limits.set(tripId,category,amount);
+        trip.touchRoute();
+        return response(calculator.recalculateDetailed(tripId,false));
+    }
+
+    @Transactional
+    public BudgetResponse setPrice(Long user,Long tripId,Long pointId,BudgetArticleKind kind,UpdatePriceRequest request) {
+        Trip trip=owner(user,tripId);editable(trip);requireRub(trip);
+        CatalogPointService.checkVersion(trip,request.expectedRouteVersion());
+        RoutePoint point=point(tripId,pointId);
+        if (kind==BudgetArticleKind.TRANSPORT && point.getTransportMode()==null)
+            throw new BadRequestException("У точки нет переезда");
+        if (request.quality()==null) throw new BadRequestException("Укажи достоверность цены");
+        PriceTerms terms;
+        BigDecimal amount=request.amount();
+        if (request.quality()==PriceTerms.Quality.UNKNOWN) {
+            if(amount!=null || request.childRate()!=null || request.reference()!=null || request.checkedOn()!=null)
+                throw new BadRequestException("Неизвестная цена не содержит сумму или источник");
+            terms=PriceTerms.unknown();
+        } else {
+            amount=validateAmount(amount,false);
+            if(request.unit()==null) throw new BadRequestException("Укажи ставку на человека или группу");
+            BigDecimal child=request.childRate()==null?null:validateAmount(request.childRate(),false);
+            if(child!=null && request.unit()!=PriceTerms.Unit.PER_PERSON)
+                throw new BadRequestException("Детская ставка допустима только при расчёте на человека");
+            String reference=clean(request.reference(),500);
+            LocalDate checked=request.checkedOn();
+            if (checked!=null && checked.isAfter(LocalDate.now(ZoneId.of(trip.getCityTimezone()))))
+                throw new BadRequestException("Дата проверки не может быть в будущем");
+            if (request.quality()==PriceTerms.Quality.CONFIRMED && (reference==null || checked==null))
+                throw new BadRequestException("Для подтверждённой цены укажи источник и дату проверки");
+            terms=new PriceTerms(request.quality(),request.unit(),child,reference,checked);
         }
-        expenseRepository.save(expense);
-        auditService.record(userId, ru.shturmanai.entity.AuditEvent.ActorType.USER,
-                "EXPENSE_ADDED", "TRIP", tripId,
-                Map.of("expenseId", expense.getId(), "amount", expense.getAmount(),
-                        "category", expense.getCategory().name(), "source", source.name()));
-        recalculator.recalculate(tripId, false);
+        if (!"RUB".equals(point.getCurrency()) && (kind==BudgetArticleKind.VISIT
+                ?point.getTransportCost()!=null:point.getCostEstimate()!=null))
+            throw new BadRequestException("Нельзя менять валюту другой статьи без её пересмотра");
+        point.setCurrency("RUB");
+        if(kind==BudgetArticleKind.VISIT) {
+            point.setCostEstimate(amount);point.setVisitPrice(terms);
+            point.setCostSource(amount==null?CostSource.ESTIMATE:CostSource.MANUAL);
+        } else {
+            point.setTransportCost(amount);point.setLegPrice(terms);
+            point.setTransportCostSource(amount==null?null:CostSource.MANUAL);
+            point.setManualTransport(true);
+        }
+        // Ручная ставка относится к конкретному месту/дороге и не должна теряться при замене.
+        point.setPinned(true);
+        points.saveAndFlush(point);trip.touchRoute();
+        return response(calculator.recalculateDetailed(tripId,false));
+    }
+
+    @Transactional(readOnly=true)
+    public List<ExpenseResponse> expenses(Long user,Long tripId) {
+        access.readable(user,tripId);
+        return expenses.findByTripIdOrderByCreatedAtDesc(tripId).stream().map(ExpenseResponse::from).toList();
+    }
+
+    @Transactional
+    public ExpenseResponse addExpense(Long user,Long tripId,ExpenseRequest request,Expense.ExpenseSource source) {
+        Trip trip=owner(user,tripId);requireRub(trip);
+        if(request.category()==null) throw new BadRequestException("Укажи категорию расхода");
+        Expense expense=new Expense();expense.setTripId(tripId);expense.setCategory(request.category());
+        expense.setAmount(validateAmount(request.amount(),true));expense.setCurrency("RUB");
+        expense.setNote(clean(request.note(),500));expense.setSource(source);expense.setCreatedBy(user);
+        link(trip,expense,request);
+        expenses.saveAndFlush(expense);
+        audit.record(user,AuditEvent.ActorType.USER,"EXPENSE_ADDED","TRIP",tripId,Map.of("expenseId",expense.getId()));
+        calculator.recalculate(tripId,false);
         return ExpenseResponse.from(expense);
     }
-
     @Transactional
-    public ExpenseResponse updateExpense(Long userId, Long tripId, Long expenseId, ExpenseRequest request) {
-        accessService.editable(userId, tripId);
-        Expense expense = expenseRepository.findByIdAndTripId(expenseId, tripId)
-                .orElseThrow(() -> new NotFoundException("Расход не найден"));
-        if (request.category() != null) expense.setCategory(request.category());
-        if (request.amount() != null) {
-            if (request.amount().signum() <= 0) {
-                throw new BadRequestException("Сумма расхода должна быть положительной");
-            }
-            expense.setAmount(request.amount().setScale(2, java.math.RoundingMode.HALF_UP));
-        }
-        if (request.note() != null) expense.setNote(request.note());
-        recalculator.recalculate(tripId, false);
+    public ExpenseResponse updateExpense(Long user,Long tripId,Long expenseId,ExpenseRequest request) {
+        Trip trip=owner(user,tripId);requireRub(trip);
+        Expense expense=expenses.findByIdAndTripId(expenseId,tripId).orElseThrow(()->new NotFoundException("Расход не найден"));
+        if(!"RUB".equals(expense.getCurrency())) throw new BadRequestException("Расход в другой валюте: удали и введи заново после перевода суммы");
+        if(request.category()!=null) expense.setCategory(request.category());
+        if(request.amount()!=null) expense.setAmount(validateAmount(request.amount(),true));
+        if(request.note()!=null) expense.setNote(clean(request.note(),500));
+        link(trip,expense,request);
+        expenses.saveAndFlush(expense);
+        audit.record(user,AuditEvent.ActorType.USER,"EXPENSE_UPDATED","TRIP",tripId,Map.of("expenseId",expenseId));
+        calculator.recalculate(tripId,false);
         return ExpenseResponse.from(expense);
     }
-
     @Transactional
-    public void deleteExpense(Long userId, Long tripId, Long expenseId) {
-        accessService.editable(userId, tripId);
-        Expense expense = expenseRepository.findByIdAndTripId(expenseId, tripId)
-                .orElseThrow(() -> new NotFoundException("Расход не найден"));
-        expenseRepository.delete(expense);
-        recalculator.recalculate(tripId, false);
+    public void deleteExpense(Long user,Long tripId,Long expenseId) {
+        owner(user,tripId);
+        Expense expense=expenses.findByIdAndTripId(expenseId,tripId).orElseThrow(()->new NotFoundException("Расход не найден"));
+        expenses.delete(expense);expenses.flush();
+        audit.record(user,AuditEvent.ActorType.USER,"EXPENSE_DELETED","TRIP",tripId,Map.of("expenseId",expenseId));
+        calculator.recalculate(tripId,false);
     }
 
-    // ------------------------------------------------------------------
-
-    private BudgetResponse toResponse(BudgetCalculation calc) {
-        BudgetSnapshot snapshot = calc.snapshot();
-        Map<String, Object> details = jsonMapper.readValue(snapshot.getDetails(),
-                new TypeReference<Map<String, Object>>() {
-                });
-        Map<String, BigDecimal> planned = castMoney(details.get("plannedByCategory"));
-        Map<String, BigDecimal> fact = castMoney(details.get("factByCategory"));
-        Map<String, Integer> unknown = castInt(details.get("unknownByCategory"));
-        int knownArticles = ((Number) details.getOrDefault("knownArticles", 0)).intValue();
-        int unknownArticles = ((Number) details.getOrDefault("unknownArticles", 0)).intValue();
-        BigDecimal forecast = castOne(details.get("forecast"));
-        BigDecimal factTotal = castOne(details.get("factTotal"));
-        List<String> warnings = castStrings(details.get("warnings"));
-
-        return new BudgetResponse(
-                snapshot.getTripId(),
-                snapshot.getTotalBudget(),
-                snapshot.getPlannedExpenses(),
-                snapshot.getRemaining(),
-                snapshot.getRemaining().signum() < 0,
-                calc.state().name(),
-                calc.state().label(),
-                calc.requiresOwnerConfirmation(),
-                planned,
-                fact,
-                unknown,
-                factTotal,
-                forecast,
-                knownArticles,
-                unknownArticles,
-                String.valueOf(details.getOrDefault("knownShares", "")),
-                warnings,
-                snapshot.getCalculatedAt().toInstant(ZoneOffset.UTC));
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, BigDecimal> castMoney(Object value) {
-        if (!(value instanceof Map<?, ?> raw)) return Map.of();
-        Map<String, BigDecimal> result = new java.util.LinkedHashMap<>();
-        raw.forEach((k, v) -> result.put(String.valueOf(k), v == null ? BigDecimal.ZERO
-                : new BigDecimal(String.valueOf(v))));
-        return result;
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Integer> castInt(Object value) {
-        if (!(value instanceof Map<?, ?> raw)) return Map.of();
-        Map<String, Integer> result = new java.util.LinkedHashMap<>();
-        raw.forEach((k, v) -> result.put(String.valueOf(k), v == null ? 0
-                : ((Number) v).intValue()));
-        return result;
-    }
-
-    private BigDecimal castOne(Object value) {
-        return value == null ? BigDecimal.ZERO : new BigDecimal(String.valueOf(value));
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<String> castStrings(Object value) {
-        if (!(value instanceof List<?> raw)) return List.of();
-        return raw.stream().map(String::valueOf).toList();
-    }
-
-    /** Запрос фактического расхода (0.5: сумма, категория и день показываются владельцу). */
-    public record ExpenseRequest(
-            ru.shturmanai.entity.BudgetCategory category,
-            BigDecimal amount,
-            Long dayPlanId,
-            String note) {
-    }
-
-    /** Проверка прав: расходы меняет только владелец (0.7). */
-    public void assertOwner(Long userId, Long tripId) {
-        Trip trip = accessService.readable(userId, tripId);
-        if (!trip.getOwnerId().equals(userId)) {
-            throw new ForbiddenException("Изменять расходы может только владелец поездки");
+    private void link(Trip trip,Expense expense,ExpenseRequest request) {
+        boolean clear=Boolean.TRUE.equals(request.clearLink());
+        if(clear && (request.routePointId()!=null || request.articleKind()!=null || Boolean.TRUE.equals(request.settlesArticle())))
+            throw new BadRequestException("Нельзя одновременно убрать и задать связь");
+        Long pointId=clear?null:request.routePointId()!=null?request.routePointId():expense.getRoutePointId();
+        BudgetArticleKind kind=clear?null:request.articleKind()!=null?request.articleKind():expense.getArticleKind();
+        if (pointId==null) {
+            if (request.articleKind()!=null || Boolean.TRUE.equals(request.settlesArticle()))
+                throw new BadRequestException("Для погашения плановой статьи укажи точку и тип");
+            expense.setRoutePointId(null);expense.setArticleKind(null);expense.setSettlesArticle(false);
+            if(request.dayPlanId()!=null) expense.setDay(days.findByIdAndTripId(request.dayPlanId(),trip.getId())
+                    .orElseThrow(()->new NotFoundException("День не найден")));
+            return;
+        }
+        if(kind==null) throw new BadRequestException("Укажи VISIT или TRANSPORT");
+        if(request.routePointId()!=null && !Objects.equals(expense.getRoutePointId(),pointId) && request.articleKind()==null)
+            throw new BadRequestException("Для новой связи укажи тип статьи");
+        RoutePoint point=point(trip.getId(),pointId);
+        if(kind==BudgetArticleKind.TRANSPORT && point.getTransportMode()==null)
+            throw new BadRequestException("У точки нет переезда");
+        if(BudgetMath.categoryOf(point,kind)!=expense.getCategory())
+            throw new BadRequestException("Категория расхода не соответствует статье");
+        if(request.dayPlanId()!=null && !request.dayPlanId().equals(point.getDayPlanId()))
+            throw new BadRequestException("Расход относится к другому дню");
+        expense.setDay(days.findByIdAndTripId(point.getDayPlanId(),trip.getId()).orElseThrow(()->new NotFoundException("День не найден")));
+        boolean same=Objects.equals(expense.getRoutePointId(),pointId) && expense.getArticleKind()==kind;
+        expense.setRoutePointId(pointId);expense.setArticleKind(kind);
+        expense.setSettlesArticle(request.settlesArticle()!=null?request.settlesArticle():same && expense.isSettlesArticle());
+        // Не позволяем перестроению заменить оплаченный объект, даже если его плановая цена неизвестна.
+        if(!point.isPinned() || (kind==BudgetArticleKind.TRANSPORT && !point.isManualTransport())) {
+            point.setPinned(true);if(kind==BudgetArticleKind.TRANSPORT) point.setManualTransport(true);
+            points.saveAndFlush(point);trip.touchRoute();
         }
     }
+
+    private RoutePoint point(Long trip,Long id) {
+        RoutePoint point=points.findById(id).orElseThrow(()->new NotFoundException("Точка не найдена"));
+        days.findByIdAndTripId(point.getDayPlanId(),trip).orElseThrow(()->new NotFoundException("Точка не найдена"));
+        return point;
+    }
+    private Trip lock(Long id) { return trips.findByIdForUpdate(id).orElseThrow(()->new NotFoundException("Поездка не найдена")); }
+    private Trip owner(Long user,Long id) { lock(id);return access.editable(user,id); }
+    private void editable(Trip trip) { if(!trip.getStatus().isRouteEditable()) throw new BusinessRuleException("Поездку нельзя редактировать"); }
+    private void requireRub(Trip trip) { if(!"RUB".equals(trip.getCurrency())) throw new BadRequestException("Новые записи бюджета поддерживают только RUB"); }
+    private BigDecimal validateAmount(BigDecimal amount,boolean positive) {
+        if(amount==null || amount.signum()<0 || (positive && amount.signum()==0) || amount.compareTo(MAX)>0
+                || amount.stripTrailingZeros().scale()>2)
+            throw new BadRequestException("Укажи допустимую сумму с точностью до копеек");
+        return amount.setScale(2);
+    }
+    private String clean(String value,int max) {
+        if(value==null) return null;
+        String cleaned=value.strip();
+        if(cleaned.length()>max) throw new BadRequestException("Текст слишком длинный");
+        return cleaned.isEmpty()?null:cleaned;
+    }
+
+    private BudgetResponse response(BudgetRecalculator.BudgetCalculation calc) {
+        var s=calc.snapshot();var b=calc.breakdown();
+        var planned=new LinkedHashMap<String,BigDecimal>();var fact=new LinkedHashMap<String,BigDecimal>();var unknown=new LinkedHashMap<String,Integer>();
+        b.categories().forEach((key,value)->{
+            planned.put(key.name(),value.plannedKnown());fact.put(key.name(),value.fact());unknown.put(key.name(),value.unknownParts());
+        });
+        int known=b.confirmedParts()+b.approximateParts();
+        return new BudgetResponse(s.getTripId(),s.getTotalBudget(),s.getPlannedExpenses(),s.getRemaining(),s.getRemaining().signum()<0,
+                calc.state().name(),calc.state()==BudgetState.GREEN && (!b.forecastComplete() || b.approximateParts()>0)
+                        ?"По учтённым суммам в пределах бюджета":calc.state().label(),calc.requiresOwnerConfirmation(),planned,fact,unknown,
+                b.factTotal(),b.forecast(),known,b.unknownParts(),
+                known+b.unknownParts()==0?"0 из 0 статей":"Известно "+known+" из "+(known+b.unknownParts())+" статей",
+                calc.warnings(),s.getCalculatedAt().toInstant(ZoneOffset.UTC),calc.revision(),b.forecast().compareTo(s.getTotalBudget())>0,b);
+    }
+
+    public record ExpenseRequest(BudgetCategory category,BigDecimal amount,Long dayPlanId,String note,
+                                 Long routePointId,BudgetArticleKind articleKind,Boolean settlesArticle,Boolean clearLink) {
+        public ExpenseRequest(BudgetCategory category,BigDecimal amount,Long dayPlanId,String note) {
+            this(category,amount,dayPlanId,note,null,null,null,null);
+        }
+    }
+    public void assertOwner(Long user,Long tripId) {access.editable(user,tripId);}
 }
