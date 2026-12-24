@@ -120,11 +120,22 @@ public class BudgetService {
 
     @Transactional
     public ExpenseResponse addExpense(Long user,Long tripId,ExpenseRequest request,Expense.ExpenseSource source) {
+        if(source!=Expense.ExpenseSource.MANUAL) throw new BadRequestException("Для расхода из чата требуется подтверждённое предложение");
+        return addExpenseInternal(user,tripId,request,source,null);
+    }
+
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public ExpenseResponse addChatExpense(Long user,Long tripId,ExpenseRequest request,Long proposalId) {
+        if(proposalId==null) throw new BadRequestException("Нет предложения расхода");
+        return addExpenseInternal(user,tripId,request,Expense.ExpenseSource.CHAT,proposalId);
+    }
+
+    private ExpenseResponse addExpenseInternal(Long user,Long tripId,ExpenseRequest request,Expense.ExpenseSource source,Long proposalId) {
         Trip trip=owner(user,tripId);requireRub(trip);
         if(request.category()==null) throw new BadRequestException("Укажи категорию расхода");
         Expense expense=new Expense();expense.setTripId(tripId);expense.setCategory(request.category());
         expense.setAmount(validateAmount(request.amount(),true));expense.setCurrency("RUB");
-        expense.setNote(clean(request.note(),500));expense.setSource(source);expense.setCreatedBy(user);
+        expense.setNote(clean(request.note(),500));expense.setSource(source);expense.setChatExpenseProposalId(proposalId);expense.setCreatedBy(user);
         link(trip,expense,request);
         expenses.saveAndFlush(expense);
         audit.record(user,AuditEvent.ActorType.USER,"EXPENSE_ADDED","TRIP",tripId,Map.of("expenseId",expense.getId()));

@@ -80,6 +80,23 @@ class AiResponseParserTest {
     }
 
     @Test
+    void parsesExpenseWithoutRounding() {
+        var result=parser.parseChatResponse("""
+                {"reply":"Предложение","changes":[],"expense":{"amount":650.01,"category":"FOOD"}}
+                """);
+        assertThat(result.expense().amount()).isEqualByComparingTo("650.01");
+        assertThat(result.expense().category()).isEqualTo("FOOD");
+    }
+
+    @Test
+    void malformedExpenseDoesNotBecomePayment() {
+        for(String invalid:java.util.List.of("650.001","-650","\"650\"","10000000000","null")) {
+            var result=parser.parseChatResponse("{\"reply\":\"Ответ\",\"changes\":[],\"expense\":{\"amount\":"+invalid+",\"category\":\"FOOD\"}}");
+            assertThat(result.expense()).isNull();
+        }
+    }
+
+    @Test
     @DisplayName("fallback: не-JSON текст становится reply")
     void fallbackToText() {
         ChatResponse response = parser.parseChatResponse("Просто текст");

@@ -526,6 +526,127 @@ class GenerationQueueIntegrationTest {
         assertThrows(ru.shturmanai.exception.RouteChangedException.class,()->service.setPrice(owner,trip,point,kind,valid));
     }
 
+    private ru.shturmanai.service.ChatExpenseProposalService chatExpense() {
+        return app.getBean(ru.shturmanai.service.ChatExpenseProposalService.class);
+    }
+    private ru.shturmanai.entity.ChatMessage expenseReply(long sender,long trip,Long day,String text,String amount,String category) {
+        var chat=app.getBean(ru.shturmanai.service.ChatStore.class);
+        var source=chat.saveUserMessage(sender,trip,day,text);
+        return chat.saveAiReply(trip,day,source.getId(),new ru.shturmanai.ai.ChatResponse("Модель не записывает расход",List.of(),
+                new ru.shturmanai.ai.ChatResponse.ExpenseSuggestion(new java.math.BigDecimal(amount),category)));
+    }
+    private int expenseCount(long trip) {
+        return jdbc.queryForObject("SELECT count(*)::int FROM expenses WHERE trip_id=?",Integer.class,trip);
+    }
+
+    @Test
+    void chatExpenseRequiresConfirmationAndReplaysEvenAfterDeletingExpense() {
+        long owner=user(), trip=trip(owner);
+        budgetPoint(trip);
+        long day=dayIds(trip).getFirst();
+        var reply=expenseReply(owner,trip,day,"Потратил 650,25 ₽ на обед","650.25","FOOD");
+        var p=chatExpense().get(owner,trip,reply.getId());
+        assertEquals("PENDING",p.status());assertEquals(day,p.dayPlanId());
+        assertEquals(LocalDate.of(2027,5,10),p.dayDate());
+        assertEquals(new java.math.BigDecimal("650.25"),p.amount());
+        assertEquals(0,expenseCount(trip));assertEquals(0,tripBudget().get(owner,trip).factTotal().signum());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->chatExpense().confirm(owner,trip,reply.getId(),p.id()+1));
+        var applied=chatExpense().confirm(owner,trip,reply.getId(),p.id());
+        assertEquals("APPLIED",applied.status());
+        var history=app.getBean(ru.shturmanai.service.ChatService.class).toResponse(reply);
+        var visible=(ru.shturmanai.dto.response.ChatExpenseProposalResponse)history.metadata().get("expenseProposal");
+        assertEquals("APPLIED",visible.status());
+        assertEquals(applied.appliedExpenseId(),visible.appliedExpenseId());
+        assertEquals("CHAT",jdbc.queryForObject("SELECT source FROM expenses WHERE id=?",String.class,applied.appliedExpenseId()));
+        assertEquals(p.id(),jdbc.queryForObject("SELECT chat_expense_proposal_id FROM expenses WHERE id=?",Long.class,applied.appliedExpenseId()));
+        assertEquals(1,expenseCount(trip));assertEquals(new java.math.BigDecimal("650.25"),tripBudget().get(owner,trip).factTotal());
+        assertEquals(applied.appliedExpenseId(),chatExpense().confirm(owner,trip,reply.getId(),p.id()).appliedExpenseId());
+        assertEquals(1,expenseCount(trip));
+        tripBudget().deleteExpense(owner,trip,applied.appliedExpenseId());
+        assertEquals(applied.appliedExpenseId(),chatExpense().confirm(owner,trip,reply.getId(),p.id()).appliedExpenseId());
+        assertEquals(0,expenseCount(trip));
+    }
+
+    @Test
+    void participantMayProposeButOnlyOwnerCanDecideAndRejectIsFinal() {
+        long owner=user(),trip=trip(owner),member=user(),other=user();
+        jdbc.update("INSERT INTO trip_members(trip_id,user_id,role,created_at,created_by) VALUES(?,?,'PARTICIPANT',NOW(),?)",trip,member,owner);
+        var reply=expenseReply(member,trip,null,"Заплатила 250 ₽ за метро","250","TRANSPORT");
+        var p=chatExpense().get(member,trip,reply.getId());
+        assertNull(p.dayPlanId());
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->chatExpense().confirm(member,trip,reply.getId(),p.id()));
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->chatExpense().reject(member,trip,reply.getId(),p.id()));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->chatExpense().get(other,trip,reply.getId()));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->chatExpense().confirm(other,trip,reply.getId(),p.id()));
+        assertEquals("REJECTED",chatExpense().reject(owner,trip,reply.getId(),p.id()).status());
+        assertEquals("REJECTED",chatExpense().reject(owner,trip,reply.getId(),p.id()).status());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->chatExpense().confirm(owner,trip,reply.getId(),p.id()));
+        assertEquals(0,expenseCount(trip));
+    }
+
+    @Test
+    void chatCannotFabricateExpenseFromHistoryOrWrongAmount() {
+        long owner=user(),trip=trip(owner);
+        var wrong=expenseReply(owner,trip,null,"Потратил 500 ₽ на обед","600","FOOD");
+        var history=expenseReply(owner,trip,null,"Подтверждаю предыдущую запись","500","FOOD");
+        var fake=expenseReply(owner,trip,null,"Сколько осталось?","500","FOOD");
+        var chat=app.getBean(ru.shturmanai.service.ChatStore.class);
+        var withoutSource=chat.saveAiReply(trip,null,new ru.shturmanai.ai.ChatResponse("Текст ИИ",List.of(),
+                new ru.shturmanai.ai.ChatResponse.ExpenseSuggestion(new java.math.BigDecimal("500"),"FOOD")));
+        for(var reply:List.of(wrong,history,fake,withoutSource)) {
+            assertThrows(ru.shturmanai.exception.NotFoundException.class,()->chatExpense().get(owner,trip,reply.getId()));
+            assertTrue(reply.getContent().contains("Расход не подготовлен"));
+        }
+        assertEquals(0,expenseCount(trip));
+    }
+
+    @Test
+    void expiredExpenseAndChangedDayCannotBeConfirmed() {
+        long owner=user(),trip=trip(owner);budgetPoint(trip);
+        long day=dayIds(trip).getFirst();
+        var first=expenseReply(owner,trip,day,"Потратил 500 ₽ на обед","500","FOOD");
+        var expiry=chatExpense().get(owner,trip,first.getId());
+        jdbc.update("""
+                UPDATE chat_expense_proposals SET created_at=(clock_timestamp() AT TIME ZONE 'UTC')-interval '2 days',
+                    expires_at=(clock_timestamp() AT TIME ZONE 'UTC')-interval '1 day' WHERE id=?
+                """,expiry.id());
+        assertEquals("EXPIRED",chatExpense().get(owner,trip,first.getId()).status());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->chatExpense().confirm(owner,trip,first.getId(),expiry.id()));
+        var second=expenseReply(owner,trip,day,"Потратил 600 ₽ на экскурсию","600","TICKETS");
+        var p=chatExpense().get(owner,trip,second.getId());
+        jdbc.update("UPDATE day_plans SET date='2027-05-11' WHERE id=?",day);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->chatExpense().confirm(owner,trip,second.getId(),p.id()));
+        assertEquals(0,expenseCount(trip));
+    }
+
+    @Test
+    void parallelChatExpenseConfirmationsWriteOneExpense() throws Exception {
+        long owner=user(),trip=trip(owner);
+        var reply=expenseReply(owner,trip,null,"Потратили 499 ₽ на билеты","499","TICKETS");
+        var p=chatExpense().get(owner,trip,reply.getId());
+        var start=new CountDownLatch(1);
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            Callable<Long> confirm=()->{start.await();return chatExpense().confirm(owner,trip,reply.getId(),p.id()).appliedExpenseId();};
+            var first=pool.submit(confirm);var second=pool.submit(confirm);start.countDown();
+            assertEquals(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+        }
+        assertEquals(1,expenseCount(trip));
+    }
+
+    @Test
+    void expenseProposalIsScopedToTripAndCannotBeAppliedAsRouteProposal() {
+        long owner=user(),trip=trip(owner),another=trip(owner);
+        var reply=expenseReply(owner,trip,null,"Потратил 200 ₽ на автобус","200","TRANSPORT");
+        var p=chatExpense().get(owner,trip,reply.getId());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,
+                ()->chatExpense().confirm(owner,another,reply.getId(),p.id()));
+        var route=app.getBean(ru.shturmanai.service.ChatStore.class);
+        assertThrows(BadRequestException.class,()->route.applyProposal(owner,trip,reply.getId(),routeVersion(trip)));
+        assertThrows(BadRequestException.class,()->route.rejectProposal(owner,trip,reply.getId()));
+        assertEquals("PENDING",chatExpense().get(owner,trip,reply.getId()).status());
+        assertEquals(0,expenseCount(trip));
+    }
+
     private String key() { return UUID.randomUUID().toString(); }
     private int quota(long user) {
         return counter(user, "FULL_GENERATION");

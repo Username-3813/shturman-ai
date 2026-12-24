@@ -48,6 +48,7 @@ public class ChatService {
     private final ru.shturmanai.service.SwitchService switchService;
     private final IdempotencyService idempotencyService;
     private final JsonMapper jsonMapper;
+    private final ChatExpenseProposalStore expenseProposals;
     private final long timeoutSeconds;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -59,7 +60,7 @@ public class ChatService {
                        ru.shturmanai.service.quota.QuotaService quotaService,
                        ru.shturmanai.service.SwitchService switchService,
                        IdempotencyService idempotencyService,
-                       JsonMapper jsonMapper,
+                       JsonMapper jsonMapper, ChatExpenseProposalStore expenseProposals,
                        @Value("${app.ai.chat-timeout-seconds}") long timeoutSeconds) {
         this.tripService = tripService;
         this.accessService = accessService;
@@ -70,6 +71,7 @@ public class ChatService {
         this.switchService = switchService;
         this.idempotencyService = idempotencyService;
         this.jsonMapper = jsonMapper;
+        this.expenseProposals = expenseProposals;
         this.timeoutSeconds = timeoutSeconds;
     }
 
@@ -115,9 +117,17 @@ public class ChatService {
                             tripId, request.dayPlanId(), userMessage.getContent(), userMessage.getId());
                     markExternalStarted.run();
                     ChatResponse response = callAi(chatRequest);
-                    ChatMessage aiMessage = chatStore.saveAiReply(tripId, request.dayPlanId(), response);
+                    ChatMessage aiMessage = chatStore.saveAiReply(tripId, request.dayPlanId(), userMessage.getId(), response);
                     return new ChatExchangeResponse(toResponse(userMessage), toResponse(aiMessage));
                 });
+        // При повторе запроса история предложения могла измениться после подтверждения.
+        if (result.replay() && result.value().aiMessage().metadata()!=null
+                && result.value().aiMessage().metadata().containsKey("expenseProposalId")) {
+            var current=chatMessageRepository.findById(result.value().aiMessage().id())
+                    .filter(m->m.getTripId().equals(tripId))
+                    .orElseThrow(()->new ru.shturmanai.exception.NotFoundException("Сообщение не найдено"));
+            return new ChatExchangeResponse(result.value().userMessage(),toResponse(current));
+        }
         return result.value();
     }
 
@@ -147,6 +157,12 @@ public class ChatService {
             } catch (JacksonException e) {
                 log.warn("Не удалось прочитать metadata сообщения {}", message.getId());
             }
+        }
+        if (metadata!=null && metadata.containsKey("expenseProposalId")) {
+            // Статус и сумма читаются из серверной таблицы, а не cached metadata.
+            metadata=new java.util.LinkedHashMap<>(metadata);
+            var view=expenseProposals.find(message.getTripId(),message.getId(),false);
+            if(view.isPresent()) metadata.put("expenseProposal",view.get());
         }
         return ChatMessageResponse.from(message, metadata);
     }

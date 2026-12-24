@@ -17,7 +17,7 @@ public record ExpenseResponse(
         String currency,
         @Schema(description = "Заметка") String note,
         @Schema(description = "Источник записи: MANUAL или CHAT") String source,
-        Instant createdAt, Long routePointId, String articleKind, boolean settlesArticle
+        Instant createdAt, Long routePointId, String articleKind, boolean settlesArticle, Long chatExpenseProposalId
 ) {
     public static ExpenseResponse from(Expense expense) {
         return new ExpenseResponse(
@@ -31,6 +31,6 @@ public record ExpenseResponse(
                 expense.getSource().name(),
                 expense.getCreatedAt().toInstant(ZoneOffset.UTC),expense.getRoutePointId(),
                 expense.getRoutePointId()==null?null:expense.getArticleKind().name(),
-                expense.getRoutePointId()!=null && expense.isSettlesArticle());
+                expense.getRoutePointId()!=null && expense.isSettlesArticle(),expense.getChatExpenseProposalId());
     }
 }

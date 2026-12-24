@@ -75,7 +75,18 @@ public class AiResponseParser {
                 if (change != null) changes.add(change);
             }
         }
-        return new ChatResponse(truncate(reply.strip(), 4000), changes);
+        return new ChatResponse(truncate(reply.strip(), 4000), changes,parseExpense(root.path("expense")));
+    }
+
+    private ChatResponse.ExpenseSuggestion parseExpense(JsonNode node) {
+        if (!node.isObject()) return null;
+        var amount=node.path("amount");
+        var category=node.path("category");
+        // Не используем bd(): округление цены из модели недопустимо для факта.
+        if (!amount.isNumber() || !category.isTextual()) return null;
+        String raw=amount.asText();
+        if(raw.length()>32 || !raw.matches("[0-9]{1,10}(?:\\.[0-9]{1,2})?")) return null;
+        return new ChatResponse.ExpenseSuggestion(new BigDecimal(raw),category.asText());
     }
 
     private ChatResponse.PointChange parseChange(JsonNode node) {

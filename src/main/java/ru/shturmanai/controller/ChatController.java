@@ -2,6 +2,8 @@ package ru.shturmanai.controller;
 
 import ru.shturmanai.dto.request.SendChatMessageRequest;
 import ru.shturmanai.dto.response.ChatExchangeResponse;
+import ru.shturmanai.dto.response.ChatExpenseProposalResponse;
+import ru.shturmanai.service.ChatExpenseProposalService;
 import ru.shturmanai.dto.response.ChatMessageResponse;
 import ru.shturmanai.dto.response.PageResponse;
 import ru.shturmanai.security.AuthUser;
@@ -32,8 +34,34 @@ public class ChatController {
 
     private final ChatService chatService;
 
-    public ChatController(ChatService chatService) {
+    private final ChatExpenseProposalService expenseProposals;
+
+    public ChatController(ChatService chatService,ChatExpenseProposalService expenseProposals) {
         this.chatService = chatService;
+        this.expenseProposals=expenseProposals;
+    }
+
+    public record ExpenseDecision(Long expectedProposalId) {}
+
+    @GetMapping("/expenses/{messageId}")
+    @Operation(summary="Показать актуальное предложение фактического расхода")
+    public ChatExpenseProposalResponse expense(@AuthenticationPrincipal AuthUser auth,
+            @PathVariable Long tripId,@PathVariable Long messageId) {
+        return expenseProposals.get(auth.id(),tripId,messageId);
+    }
+
+    @PostMapping("/expenses/{messageId}/confirm")
+    @Operation(summary="Подтвердить расход из чата",description="Только владелец, повтор возвращает тот же результат")
+    public ChatExpenseProposalResponse confirmExpense(@AuthenticationPrincipal AuthUser auth,
+            @PathVariable Long tripId,@PathVariable Long messageId,@RequestBody ExpenseDecision request) {
+        return expenseProposals.confirm(auth.id(),tripId,messageId,request.expectedProposalId());
+    }
+
+    @PostMapping("/expenses/{messageId}/reject")
+    @Operation(summary="Отклонить расход из чата")
+    public ChatExpenseProposalResponse rejectExpense(@AuthenticationPrincipal AuthUser auth,
+            @PathVariable Long tripId,@PathVariable Long messageId,@RequestBody ExpenseDecision request) {
+        return expenseProposals.reject(auth.id(),tripId,messageId,request.expectedProposalId());
     }
 
     @GetMapping
@@ -55,7 +83,7 @@ public class ChatController {
 
     @PostMapping
     @Operation(summary = "Отправка сообщения ассистенту",
-            description = "Сохраняет сообщение, получает ответ AI и применяет изменения маршрута, если AI их предложил. "
+            description = "Сохраняет сообщение, получает ответ AI и формирует предложения. Изменения и расходы требуют отдельного подтверждения. "
                     + "Ответ синхронный. Если AI не ответил, сообщение пользователя остается в истории")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "Пара сообщений"),

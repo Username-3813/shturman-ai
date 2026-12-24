@@ -2,6 +2,7 @@ package ru.shturmanai.service;
 
 import ru.shturmanai.ai.ChatRequest;
 import ru.shturmanai.ai.ChatResponse;
+import ru.shturmanai.ai.ChatExpenseIntent;
 import ru.shturmanai.ai.TransportLabels;
 import ru.shturmanai.ai.TransportMode;
 import ru.shturmanai.entity.BudgetSnapshot;
@@ -49,19 +50,21 @@ public class ChatStore {
     private final TripRepository tripRepository;
     private final BudgetRecalculator budgetRecalculator;
     private final JsonMapper jsonMapper;
+    private final ChatExpenseProposalStore expenseProposals;
 
     public ChatStore(ChatMessageRepository chatMessageRepository,
                      DayPlanRepository dayPlanRepository,
                      RoutePointRepository routePointRepository,
                      TripRepository tripRepository,
                      BudgetRecalculator budgetRecalculator,
-                     JsonMapper jsonMapper) {
+                     JsonMapper jsonMapper, ChatExpenseProposalStore expenseProposals) {
         this.chatMessageRepository = chatMessageRepository;
         this.dayPlanRepository = dayPlanRepository;
         this.routePointRepository = routePointRepository;
         this.tripRepository = tripRepository;
         this.budgetRecalculator = budgetRecalculator;
         this.jsonMapper = jsonMapper;
+        this.expenseProposals = expenseProposals;
     }
 
     @Transactional
@@ -127,10 +130,24 @@ public class ChatStore {
      */
     @Transactional
     public ChatMessage saveAiReply(Long tripId, Long dayPlanId, ChatResponse response) {
+        return saveAiReply(tripId,dayPlanId,null,response);
+    }
+
+    /** expense создаётся только из конкретного сохранённого USER-сообщения, а не истории или ответа модели. */
+    @Transactional
+    public ChatMessage saveAiReply(Long tripId,Long dayPlanId,Long userMessageId,ChatResponse response) {
         Trip trip = tripRepository.findByIdForUpdate(tripId)
                 .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
 
-        List<ChatResponse.PointChange> changes = response.changes() == null ? List.of() : response.changes();
+        ChatMessage source = userMessageId==null?null:chatMessageRepository.findById(userMessageId)
+                .filter(m->m.getTripId().equals(tripId) && m.getSenderType()==ChatSenderType.USER
+                        && m.getUserId()!=null && java.util.Objects.equals(dayPlanId,m.getDayPlanId()))
+                .orElseThrow(()->new BadRequestException("Не найдено исходное сообщение пользователя"));
+        boolean expenseRequested=response.expense()!=null || (source!=null && ChatExpenseIntent.wantsExpense(source.getContent()));
+        var draft=source==null || !"RUB".equals(trip.getCurrency())?Optional.<ChatExpenseIntent.Validated>empty()
+                :ChatExpenseIntent.validate(source.getContent(),response.expense());
+        // Не связываем подтверждение финансового расхода и изменение маршрута.
+        List<ChatResponse.PointChange> changes=expenseRequested || response.changes()==null?List.of():response.changes();
         Map<String, Object> metadata = null;
         if (!changes.isEmpty()) {
             metadata = new LinkedHashMap<>();
@@ -143,6 +160,10 @@ public class ChatStore {
         }
 
         String reply = response.reply() == null ? "" : response.reply().trim();
+        if(expenseRequested) {
+            reply=draft.isPresent()?"Подготовил предложение расхода. Проверь сумму, категорию и день. В бюджет расход попадёт только после подтверждения владельцем."
+                    :"Расход не подготовлен. Укажи один уже оплаченный расход, точную сумму в рублях и назначение, например «Потратил 650 ₽ на обед». Для даты выбери день в чате. Проживание и билеты до города не входят в бюджет.";
+        }
         ChatMessage message = new ChatMessage();
         message.setTripId(tripId);
         message.setDayPlanId(dayPlanId);
@@ -151,7 +172,20 @@ public class ChatStore {
         if (metadata != null) {
             message.setMetadata(jsonMapper.writeValueAsString(metadata));
         }
-        return chatMessageRepository.saveAndFlush(message);
+        ChatMessage saved=chatMessageRepository.saveAndFlush(message);
+        if(draft.isPresent()) {
+            var day=dayPlanId==null?null:dayPlanRepository.findByIdAndTripId(dayPlanId,tripId)
+                    .orElseThrow(()->new NotFoundException("День не найден"));
+            // Заметка — текст исходного сообщения, а не придуманный моделью комментарий.
+            String note=source.getContent().strip();
+            int end=Math.min(500,note.length());
+            if(end<note.length() && Character.isHighSurrogate(note.charAt(end-1))) end--;
+            var p=expenseProposals.create(tripId,source.getId(),saved.getId(),dayPlanId,
+                    day==null?null:day.getDate(),note.substring(0,end),draft.get());
+            saved.setMetadata(jsonMapper.writeValueAsString(Map.of("expenseProposalId",p.id())));
+            chatMessageRepository.saveAndFlush(saved);
+        }
+        return saved;
     }
 
     /**
@@ -210,7 +244,7 @@ public class ChatStore {
     /** Отклоняет предложение: маршрут не меняется (0.6). */
     @Transactional
     public void rejectProposal(Long userId, Long tripId, Long messageId) {
-        Trip trip = tripRepository.findById(tripId)
+        Trip trip = tripRepository.findByIdForUpdate(tripId)
                 .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
         if (!trip.getOwnerId().equals(userId)) {
             throw new ForbiddenException("Отклонять предложения может только владелец поездки");

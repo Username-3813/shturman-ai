@@ -7,7 +7,8 @@ const PROMPTS = [
     'Почему выбран музей?',
     'Как добраться до музея?',
     'Замени дорогу до музея на метро',
-    'Сколько осталось?'
+    'Сколько осталось?',
+    'Потратил 650 ₽ на обед'
 ];
 
 function describeChange(change) {
@@ -28,13 +29,14 @@ function describeChange(change) {
     return bits.length ? bits.join(', ') : 'Точка №' + change.pointId;
 }
 
-function metaBlock(meta) {
+function metaBlock(message, ctx) {
+    const meta = message.metadata;
     if (!meta) {
         return '';
     }
     const parts = [];
     const changes = Array.isArray(meta.changes) ? meta.changes : [];
-    if (changes.length) {
+    if (changes.length && !meta.proposal) {
         const shown = changes.slice(0, 5).map((c) => `<div class="mt-0.5">${esc(describeChange(c))}</div>`).join('');
         const more = changes.length > 5 ? `<div class="mt-0.5">и еще ${changes.length - 5}</div>` : '';
         parts.push(`<div class="mt-2 border-t border-slate-200 pt-2 text-xs text-slate-600">
@@ -53,7 +55,7 @@ function metaBlock(meta) {
         <div class="mt-2 rounded-xl bg-white/60 p-2 text-xs">
             <div class="font-medium ${applied ? 'text-emerald-700' : rejected ? 'text-slate-500' : 'text-brand-700'}">
                 <i class="fa-solid ${applied ? 'fa-check' : rejected ? 'fa-ban' : 'fa-lightbulb'} mr-1"></i>
-                Предложение ИИ: правок ${esc(String(meta.proposal.changesCount || meta.changes ? (meta.changes || []).length : meta.proposal.changesCount || 0))}
+                Предложение ИИ: правок ${esc(String(meta.proposal.changesCount ?? changes.length))}
                 ${applied ? '· применено' : rejected ? '· отклонено' : '· ждёт согласия'}
             </div>
             ${status === 'PENDING' && ctx.trip && ctx.trip.myRole === 'OWNER'
@@ -63,10 +65,29 @@ function metaBlock(meta) {
                 </div>` : ''}
         </div>`);
     }
+    const expense = meta.expenseProposal;
+    if (expense) {
+        const categories = {FOOD:'Еда', TICKETS:'Входные билеты', TRANSPORT:'Транспорт', ENTERTAINMENT:'Развлечения', OTHER:'Прочее'};
+        const status = expense.status;
+        const state = {PENDING:'Ожидает подтверждения', APPLIED:'Расход был записан', REJECTED:'Отклонено', EXPIRED:'Срок подтверждения истёк'}[status] || 'Обнови историю';
+        const controls = status === 'PENDING' && ctx.trip?.myRole === 'OWNER'
+            ? `<div class="mt-2 flex gap-2">
+                <button type="button" data-expense-confirm="${esc(String(message.id))}" data-expense-id="${esc(String(expense.id))}" class="rounded-lg bg-brand-600 px-3 py-1.5 text-white">Записать расход</button>
+                <button type="button" data-expense-reject="${esc(String(message.id))}" data-expense-id="${esc(String(expense.id))}" class="rounded-lg border border-slate-300 px-3 py-1.5">Отклонить</button>
+            </div>` : '';
+        parts.push(`<div class="mt-2 rounded-xl bg-white/70 p-3 text-xs">
+            <div class="font-semibold text-brand-700">Фактический расход</div>
+            <div class="mt-1 text-base font-semibold">${esc(formatMoney(expense.amount))}</div>
+            <div>Категория: ${esc(categories[expense.category] || expense.category)}</div>
+            <div>День: ${esc(expense.dayDate || 'Без привязки к дню')}</div>
+            <div class="mt-1 break-words">${esc(expense.note || '')}</div>
+            <div class="mt-1 ${status === 'APPLIED' ? 'text-emerald-700' : 'text-slate-500'}">${esc(state)}</div>
+            ${controls}</div>`);
+    }
     return parts.join('');
 }
 
-function bubble(message) {
+function bubble(message, ctx) {
     const mine = message.senderType === 'USER';
     const cls = mine
         ? 'rounded-br-md bg-brand-600 text-white'
@@ -74,7 +95,7 @@ function bubble(message) {
     return `<div class="flex ${mine ? 'justify-end' : 'justify-start'}">
         <div class="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${cls}">
             <div class="whitespace-pre-wrap break-words">${esc(message.content)}</div>
-            ${mine ? '' : metaBlock(message.metadata)}
+            ${mine ? '' : metaBlock(message, ctx)}
         </div></div>`;
 }
 
@@ -107,6 +128,31 @@ export function initChat(container, ctx) {
 
     // Применение и отклонение предложений ИИ (ТЗ 0.6, КА-033): только владелец
     list.addEventListener('click', async (event) => {
+        const expenseConfirm = event.target.closest('[data-expense-confirm]');
+        const expenseReject = event.target.closest('[data-expense-reject]');
+        if (expenseConfirm || expenseReject) {
+            const button = expenseConfirm || expenseReject;
+            if (button.disabled || ctx.trip?.myRole !== 'OWNER') return;
+            const messageId = expenseConfirm ? button.dataset.expenseConfirm : button.dataset.expenseReject;
+            const proposalId = Number(button.dataset.expenseId);
+            const action = expenseConfirm ? 'confirm' : 'reject';
+            const siblings = button.parentElement.querySelectorAll('button');
+            siblings.forEach(b=>b.disabled=true);
+            try {
+                const result=await post(`/api/v1/trips/${ctx.id}/chat/messages/expenses/${messageId}/${action}`,{expectedProposalId:proposalId});
+                // Статус берём только из ответа сервера. Повторный confirm не создаёт новую запись.
+                messages=messages.map(m=>String(m.id)===messageId?{...m,metadata:{...m.metadata,expenseProposal:result}}:m);
+                renderMessages();
+                toast(result.status==='APPLIED'?'Расход записан':'Предложение отклонено','success');
+                await ctx.refresh();
+            } catch(err) {
+                toast(err.message,'error');
+            } finally {
+                await loadHistory();
+                siblings.forEach(b=>b.disabled=false);
+            }
+            return;
+        }
         const applyBtn = event.target.closest('[data-apply-proposal]');
         const rejectBtn = event.target.closest('[data-reject-proposal]');
         if (!applyBtn && !rejectBtn) return;
@@ -142,6 +188,7 @@ export function initChat(container, ctx) {
     let messages = [];
     let loaded = false;
     let sending = false;
+    let pendingSend = null;
 
     function renderDays() {
         const current = daySelect.value;
@@ -150,12 +197,17 @@ export function initChat(container, ctx) {
         daySelect.value = ctx.itinerary.days.some((d) => String(d.id) === current) ? current : '';
     }
 
+    function chatWritable() {
+        return ['OWNER','PARTICIPANT'].includes(ctx.trip?.myRole)
+            && ['DRAFT','PLANNING','READY','ACTIVE'].includes(ctx.trip?.status);
+    }
+
     function renderControls() {
-        const locked = !ctx.editable || sending;
+        const locked = !chatWritable() || sending;
         text.disabled = locked;
         submit.disabled = locked;
         daySelect.disabled = locked;
-        if (!ctx.editable) {
+        if (!chatWritable()) {
             note.textContent = 'История доступна, но писать можно, пока маршрут разрешено редактировать.';
             note.classList.remove('hidden');
         } else {
@@ -175,7 +227,7 @@ export function initChat(container, ctx) {
                 </div>`;
             return;
         }
-        list.innerHTML = messages.map(bubble).join('') + (sending
+        list.innerHTML = messages.map((message)=>bubble(message,ctx)).join('') + (sending
             ? '<div class="flex justify-start"><div class="rounded-2xl rounded-bl-md bg-slate-100 px-4 py-2.5 text-sm text-slate-500"><i class="fa-solid fa-circle-notch fa-spin"></i> Ассистент думает...</div></div>'
             : '');
         list.scrollTop = list.scrollHeight;
@@ -203,7 +255,7 @@ export function initChat(container, ctx) {
         if (!content || sending) {
             return;
         }
-        if (!ctx.editable) {
+        if (!chatWritable()) {
             toast('В этом статусе поездки писать в чат нельзя', 'error');
             return;
         }
@@ -218,16 +270,20 @@ export function initChat(container, ctx) {
             if (daySelect.value) {
                 body.dayPlanId = Number(daySelect.value);
             }
+            const fingerprint=JSON.stringify(body);
+            if(!pendingSend || pendingSend.fingerprint!==fingerprint)
+                pendingSend={fingerprint,key:idempotencyKey()};
             const result = await post(`/api/v1/trips/${ctx.id}/chat/messages`, body,
-                {headers: {'Idempotency-Key': idempotencyKey()}});
-            messages = messages.filter((m) => !m.temp);
+                {headers: {'Idempotency-Key': pendingSend.key}});
+            pendingSend=null;
+            messages = messages.filter((m) => !m.temp && m.id!==result.userMessage.id && m.id!==result.aiMessage.id);
             messages.push(result.userMessage, result.aiMessage);
             sending = false;
             renderMessages();
             // ТЗ 0.6: изменения ИИ — предложение. Применение отдельным действием
             const meta = result.aiMessage.metadata;
-            if (meta && meta.proposal && meta.proposal.status === 'PENDING') {
-                toast('Ассистент подготовил изменение. Проверь и подтверди', 'info');
+            if (meta && (meta.proposal?.status === 'PENDING' || meta.expenseProposal?.status === 'PENDING')) {
+                toast('Ассистент подготовил предложение. Проверь данные', 'info');
             }
         } catch (err) {
             if (!(err instanceof ApiError)) {

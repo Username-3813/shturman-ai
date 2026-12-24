@@ -3,7 +3,12 @@ package ru.shturmanai.ai;
 import java.math.BigDecimal;
 import java.util.List;
 
-public record ChatResponse(String reply, List<PointChange> changes) {
+public record ChatResponse(String reply, List<PointChange> changes, ExpenseSuggestion expense) {
+    public ChatResponse(String reply,List<PointChange> changes) { this(reply,changes,null); }
+
+    /** Только предложение; сумма перепроверяется по текущему сообщению пользователя. */
+    public record ExpenseSuggestion(BigDecimal amount,String category) {}
+
 
     /**
      * Изменение точки. Поля со значением null остаются без изменений.

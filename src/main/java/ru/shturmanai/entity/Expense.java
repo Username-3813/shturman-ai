@@ -69,6 +69,12 @@ public class Expense {
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
 
+    @Column(name="chat_expense_proposal_id",unique=true,updatable=false)
+    private Long chatExpenseProposalId;
+
+    public Long getChatExpenseProposalId() { return chatExpenseProposalId; }
+    public void setChatExpenseProposalId(Long value) { chatExpenseProposalId=value; }
+
     @Column(name="route_point_id")
     private Long routePointId;
     @Enumerated(EnumType.STRING)
