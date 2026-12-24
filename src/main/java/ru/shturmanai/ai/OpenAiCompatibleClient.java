@@ -82,17 +82,28 @@ public class OpenAiCompatibleClient implements AiClient {
 
     @Override
     public RouteGenerationResult generateRoute(RouteGenerationRequest request, List<CatalogPlace> candidates) {
+        return generateRoute(request,candidates,null);
+    }
+
+    @Override
+    public RouteGenerationResult generateRoute(RouteGenerationRequest request,List<CatalogPlace> candidates,
+                                                TravelerPreferences.RouteHints hints) {
         log.info("Генерация маршрута для поездки {} (город={})", request.tripId(), request.city());
         String text = callCompletion(routePromptBuilder.systemPrompt(),
-                routePromptBuilder.userPrompt(request, candidates), "route:" + request.tripId());
+                routePromptBuilder.userPrompt(request, candidates,hints), "route:" + request.tripId());
         return new RouteGenerationResult(text);
     }
 
     @Override
     public ChatResponse chat(ChatRequest request) {
-        log.debug("Чат поездки {}: '{}'", request.tripId(), trunc(request.message(), 60));
+        return chat(request,null);
+    }
+
+    @Override
+    public ChatResponse chat(ChatRequest request,TravelerPreferences preferences) {
+        log.debug("Чат поездки {}", request.tripId());
         String text = callCompletion(chatPromptBuilder.systemPrompt(),
-                chatPromptBuilder.userPrompt(request), "chat:" + request.tripId());
+                chatPromptBuilder.userPrompt(request,preferences), "chat:" + request.tripId());
         try { return responseParser.parseChatResponse(text); }
         catch (AiResponseException e) {
             log.warn("Чат: fallback to text. Причина: {}", e.getMessage());

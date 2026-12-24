@@ -17,11 +17,17 @@ public record GenerateItineraryRequest(
 
         @Valid
         PreferencesRequest preferences,
-        @Valid @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) PlanningRequest planning
+        @Valid @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) PlanningRequest planning,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean useTravelerProfile
 ) {
 
     public GenerateItineraryRequest(Boolean regenerate, Long expectedRouteVersion, PreferencesRequest preferences) {
-        this(regenerate, expectedRouteVersion, preferences, null);
+        this(regenerate, expectedRouteVersion, preferences, null, null);
+    }
+
+    public GenerateItineraryRequest(Boolean regenerate, Long expectedRouteVersion, PreferencesRequest preferences, PlanningRequest planning) {
+        this(regenerate, expectedRouteVersion, preferences, planning, null);
     }
 
     /** Если planning передано, null часов снимает соответствующее ограничение. */

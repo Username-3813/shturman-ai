@@ -119,7 +119,8 @@ public class ChatStore {
                 dayPlanId,
                 message,
                 history,
-                chatDays);
+                chatDays,new ChatRequest.TripSettings(trip.getPace(),trip.getTransportPreference(),
+                trip.getMaxDailyWalkingKm(),trip.getArrivalTime(),trip.getDepartureTime()));
     }
 
     /**

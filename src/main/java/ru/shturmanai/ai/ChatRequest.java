@@ -16,8 +16,19 @@ public record ChatRequest(
         Long dayPlanId,
         String message,
         List<HistoryItem> history,
-        List<Day> days
+        List<Day> days,
+        TripSettings tripSettings
 ) {
+    public ChatRequest(Long tripId,String city,BigDecimal budget,int peopleCount,List<String> interests,
+                       BigDecimal plannedExpenses,BigDecimal remaining,Long dayPlanId,String message,
+                       List<HistoryItem> history,List<Day> days) {
+        this(tripId,city,budget,peopleCount,interests,plannedExpenses,remaining,dayPlanId,message,history,days,null);
+    }
+
+    /** Актуальные условия поездки важнее сохранённых личных предпочтений. */
+    public record TripSettings(Pace pace,String transportPreference,int maxDailyWalkingKm,
+                               LocalTime arrivalTime,LocalTime departureTime) {}
+
 
     public record HistoryItem(String senderType, String content) {
     }

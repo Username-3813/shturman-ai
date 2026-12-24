@@ -59,19 +59,21 @@ public class TripService {
     private final BudgetRecalculator budgetRecalculator;
     private final TripAccessService accessService;
     private final SettingsService settingsService;
+    private final TravelerProfileService travelerProfiles;
 
     public TripService(TripRepository tripRepository,
                     DayPlanRepository dayPlanRepository,
                     GeocodingClient geocodingClient,
                     BudgetRecalculator budgetRecalculator,
                     TripAccessService accessService,
-                    SettingsService settingsService) {
+                    SettingsService settingsService, TravelerProfileService travelerProfiles) {
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
         this.geocodingClient = geocodingClient;
         this.budgetRecalculator = budgetRecalculator;
         this.accessService = accessService;
         this.settingsService = settingsService;
+        this.travelerProfiles=travelerProfiles;
     }
 
     @Transactional
@@ -83,6 +85,10 @@ public class TripService {
         int adults = request.adultsCount() != null ? request.adultsCount() : request.peopleCount();
         int children = request.childrenCount() != null ? request.childrenCount() : 0;
         if(adults<1 || children<0 || (long)adults+children>20) throw new BadRequestException("В группе от 1 до 20 человек, минимум один взрослый");
+        // Только явное копирование. Уже созданная поездка не меняется вместе с профилем.
+        var defaults=Boolean.TRUE.equals(request.applyTravelerProfileDefaults())?travelerProfiles.defaults(userId):null;
+        if(request.maxDailyWalkingKm()!=null && (request.maxDailyWalkingKm()<1 || request.maxDailyWalkingKm()>50))
+            throw new BadRequestException("maxDailyWalkingKm: от 1 до 50");
         GeocodeResult geo = geocodingClient.geocode(request.city());
 
         Trip trip = new Trip();
@@ -101,10 +107,14 @@ public class TripService {
         trip.normalizeGroup();
         if(trip.getPeopleCount()>20) throw new BadRequestException("В группе не больше 20 человек");
         trip.setCurrency(request.currency() == null ? "RUB" : request.currency().trim().toUpperCase(java.util.Locale.ROOT));
-        trip.setPace(request.pace() == null ? ru.shturmanai.ai.Pace.MODERATE : request.pace().normalized());
-        trip.setTransportPreference(request.transportPreference());
+        trip.setPace(request.pace()!=null?request.pace().normalized():
+                defaults!=null && defaults.pace()!=null?defaults.pace():ru.shturmanai.ai.Pace.MODERATE);
+        trip.setTransportPreference(request.transportPreference()!=null?request.transportPreference():
+                defaults!=null && defaults.transportPreference()!=null?defaults.transportPreference().name():null);
         trip.setPaceSettings(request.paceSettings());
-        trip.setInterests(cleanInterests(request.interests()));
+        trip.setInterests(cleanInterests(request.interests()!=null?request.interests():defaults==null?null:defaults.favoriteLabels()));
+        if(request.maxDailyWalkingKm()!=null) trip.setMaxDailyWalkingKm(request.maxDailyWalkingKm());
+        else if(defaults!=null && defaults.maxDailyWalkingKm()!=null) trip.setMaxDailyWalkingKm(defaults.maxDailyWalkingKm());
         trip.setStatus(TripStatus.DRAFT);
         return tripRepository.save(trip);
     }

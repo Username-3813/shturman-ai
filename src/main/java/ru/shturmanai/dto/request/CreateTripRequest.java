@@ -75,6 +75,20 @@ public record CreateTripRequest(
         @Schema(description = "Интересы. Необязательное поле", example = "[\"история\", \"еда\", \"прогулки\"]")
         @Size(max = 20, message = "не больше 20 интересов")
         List<@NotBlank(message = "интерес не должен быть пустым")
-                @Size(max = 50, message = "интерес не длиннее 50 символов") String> interests
+                @Size(max = 50, message = "интерес не длиннее 50 символов") String> interests,
+
+        @Schema(description = "Явно скопировать отсутствующие параметры из сохранённого профиля")
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean applyTravelerProfileDefaults,
+
+        @Min(1) @Max(50)
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Integer maxDailyWalkingKm
 ) {
+    public CreateTripRequest(String title,String city,LocalDate startDate,LocalDate endDate,BigDecimal budget,
+            Integer peopleCount,Integer adultsCount,Integer childrenCount,String currency,Pace pace,
+            String transportPreference,String paceSettings,List<String> interests) {
+        this(title,city,startDate,endDate,budget,peopleCount,adultsCount,childrenCount,currency,pace,transportPreference,
+                paceSettings,interests,null,null);
+    }
 }

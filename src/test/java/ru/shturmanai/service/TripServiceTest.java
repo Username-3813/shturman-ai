@@ -40,13 +40,14 @@ class TripServiceTest {
     @Mock private BudgetRecalculator budgetRecalculator;
     @Mock private ru.shturmanai.service.TripAccessService accessService;
     @Mock private ru.shturmanai.service.SettingsService settingsService;
+    @Mock private TravelerProfileService profiles;
 
     private TripService tripService;
 
     @BeforeEach
     void initService() {
         tripService = new TripService(tripRepository, dayPlanRepository, geocodingClient,
-                budgetRecalculator, accessService, settingsService);
+                budgetRecalculator, accessService, settingsService, profiles);
         org.mockito.Mockito.lenient().when(accessService.readable(org.mockito.ArgumentMatchers.anyLong(),
                 org.mockito.ArgumentMatchers.anyLong()))
                 .thenAnswer(inv -> {
@@ -101,6 +102,41 @@ class TripServiceTest {
         Trip result = tripService.create(7L, req);
         assertThat(result.getStatus()).isEqualTo(TripStatus.DRAFT);
         assertThat(result.getInterests()).containsExactly("история");
+        org.mockito.Mockito.verifyNoInteractions(profiles);
+    }
+
+    private ru.shturmanai.ai.TravelerPreferences tripDefaults() {
+        return new ru.shturmanai.ai.TravelerPreferences(List.of(ru.shturmanai.ai.TravelerPreferences.Category.MUSEUMS),
+                List.of(),ru.shturmanai.ai.Pace.SLOW,ru.shturmanai.ai.TravelerPreferences.TransportPreference.WALK,
+                4,45,null,null,List.of(),null,null).validated();
+    }
+
+    @Test
+    void explicitProfileDefaultsFillMissingTripFields() {
+        when(geocodingClient.geocode("Казань")).thenReturn(kazanGeo());
+        when(tripRepository.save(any())).thenAnswer(inv->inv.getArgument(0));
+        when(profiles.defaults(7L)).thenReturn(tripDefaults());
+        var request=new CreateTripRequest("Выходные","Казань",LocalDate.of(2027,5,10),LocalDate.of(2027,5,11),
+                new BigDecimal("10000"),1,1,0,"RUB",null,null,null,null,true,null);
+        var trip=tripService.create(7L,request);
+        assertThat(trip.getPace()).isEqualTo(ru.shturmanai.ai.Pace.SLOW);
+        assertThat(trip.getTransportPreference()).isEqualTo("WALK");
+        assertThat(trip.getMaxDailyWalkingKm()).isEqualTo(4);
+        assertThat(trip.getInterests()).containsExactly("музеи");
+    }
+
+    @Test
+    void explicitTripFieldsIncludingEmptyInterestsOverrideProfileDefaults() {
+        when(geocodingClient.geocode("Казань")).thenReturn(kazanGeo());
+        when(tripRepository.save(any())).thenAnswer(inv->inv.getArgument(0));
+        when(profiles.defaults(7L)).thenReturn(tripDefaults());
+        var request=new CreateTripRequest("Выходные","Казань",LocalDate.of(2027,5,10),LocalDate.of(2027,5,11),
+                new BigDecimal("10000"),1,1,0,"RUB",ru.shturmanai.ai.Pace.INTENSE,"TAXI",null,List.of(),true,12);
+        var trip=tripService.create(7L,request);
+        assertThat(trip.getPace()).isEqualTo(ru.shturmanai.ai.Pace.INTENSE);
+        assertThat(trip.getTransportPreference()).isEqualTo("TAXI");
+        assertThat(trip.getMaxDailyWalkingKm()).isEqualTo(12);
+        assertThat(trip.getInterests()).isEmpty();
     }
 
     @Test

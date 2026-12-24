@@ -24,7 +24,9 @@ public record RouteGenerationRequest(
         boolean regenerate,
         WeatherForecast weather,
         PlanningConstraints constraints,
-        PartialScope partial
+        PartialScope partial,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean useTravelerProfile
 ) {
     public RouteGenerationRequest {
         if (constraints == null) constraints = PlanningConstraints.DEFAULT;
@@ -53,14 +55,30 @@ public record RouteGenerationRequest(
                 adultsCount, childrenCount, currency, interests, preferences, regenerate, weather, constraints, null);
     }
 
+    public RouteGenerationRequest(Long tripId, String city, BigDecimal latitude, BigDecimal longitude,
+                                  String timezone, LocalDate startDate, LocalDate endDate, BigDecimal budget,
+                                  int peopleCount, int adultsCount, int childrenCount, String currency,
+                                  List<String> interests, RoutePreferences preferences, boolean regenerate,
+                                  WeatherForecast weather, PlanningConstraints constraints,PartialScope partial) {
+        this(tripId,city,latitude,longitude,timezone,startDate,endDate,budget,peopleCount,adultsCount,childrenCount,
+                currency,interests,preferences,regenerate,weather,constraints,partial,null);
+    }
+
+    /** Только разрешение на попытку чтения. Содержимое памяти в payload не сохраняется. */
+    public RouteGenerationRequest withTravelerProfileUsage(Boolean requested) {
+        return new RouteGenerationRequest(tripId,city,latitude,longitude,timezone,startDate,endDate,
+                budget,peopleCount,adultsCount,childrenCount,currency,interests,preferences,regenerate,
+                weather,constraints,partial,Boolean.TRUE.equals(requested)?true:null);
+    }
+
     public RouteGenerationRequest withPartial(PartialScope scope) {
         return new RouteGenerationRequest(tripId, city, latitude, longitude, timezone, startDate, endDate,
                 budget, peopleCount, adultsCount, childrenCount, currency, interests, preferences, regenerate,
-                weather, constraints, scope);
+                weather, constraints, scope,useTravelerProfile);
     }
 
     public RouteGenerationRequest withWeather(WeatherForecast forecast) {
         return new RouteGenerationRequest(tripId, city, latitude, longitude, timezone, startDate, endDate,
-                budget, peopleCount, adultsCount, childrenCount, currency, interests, preferences, regenerate, forecast, constraints, partial);
+                budget, peopleCount, adultsCount, childrenCount, currency, interests, preferences, regenerate, forecast, constraints, partial,useTravelerProfile);
     }
 }

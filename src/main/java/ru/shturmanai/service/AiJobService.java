@@ -143,7 +143,8 @@ public class AiJobService {
                 trip.getCurrency(), trip.getInterests(),
                 new RoutePreferences(pace, withChildren, maxWalkingKm, trip.getTransportPreference(),
                         PacePolicy.of(pace, paceSettings, jsonMapper)),
-                regenerate, null, constraints);
+                regenerate, null, constraints)
+                .withTravelerProfileUsage(request==null?null:request.useTravelerProfile());
 
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
@@ -199,7 +200,8 @@ public class AiJobService {
                 new RoutePreferences(pace, trip.getChildrenCount() > 0, trip.getMaxDailyWalkingKm(),
                         trip.getTransportPreference(), PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
                 true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false),
-                new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()));
+                new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()))
+                .withTravelerProfileUsage(request.useTravelerProfile());
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
         job.setStatus(AiJobStatus.PENDING);

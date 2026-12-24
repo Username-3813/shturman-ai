@@ -13,6 +13,11 @@ public record SendChatMessageRequest(
         String content,
 
         @Schema(description = "Номер дня маршрута, к которому относится сообщение. Необязательно", example = "1")
-        Long dayPlanId
+        Long dayPlanId,
+
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean useTravelerProfile
 ) {
+    public SendChatMessageRequest(String content,Long dayPlanId) { this(content,dayPlanId,null); }
+
 }

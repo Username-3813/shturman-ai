@@ -526,6 +526,88 @@ class GenerationQueueIntegrationTest {
         assertThrows(ru.shturmanai.exception.RouteChangedException.class,()->service.setPrice(owner,trip,point,kind,valid));
     }
 
+    private ru.shturmanai.service.TravelerProfileService travelerProfiles() {
+        return app.getBean(ru.shturmanai.service.TravelerProfileService.class);
+    }
+    private ru.shturmanai.ai.TravelerPreferences travelerPreferences() {
+        return new ru.shturmanai.ai.TravelerPreferences(List.of(ru.shturmanai.ai.TravelerPreferences.Category.ACTIVE_RECREATION),
+                List.of(ru.shturmanai.ai.TravelerPreferences.Category.SHOPPING),ru.shturmanai.ai.Pace.SLOW,
+                ru.shturmanai.ai.TravelerPreferences.TransportPreference.WALK,4,45,LocalTime.of(9,0),LocalTime.of(19,0),
+                List.of(ru.shturmanai.ai.TravelerPreferences.FoodPreference.LOCAL_CUISINE),null,false);
+    }
+    private ru.shturmanai.dto.request.UpdateTravelerProfileRequest profileRequest(UUID revision,boolean store,boolean allowAi) {
+        return new ru.shturmanai.dto.request.UpdateTravelerProfileRequest(revision,store,allowAi,travelerPreferences());
+    }
+
+    @Test
+    void travelerProfileRequiresConsentAndIsolatedVersionedCrud() {
+        long owner=user(),other=user(),trip=trip(owner);
+        var service=travelerProfiles();
+        assertFalse(service.get(owner).saved());assertFalse(service.get(owner).allowAi());
+        assertThrows(BadRequestException.class,()->service.save(owner,profileRequest(null,false,true)));
+        assertFalse(service.get(owner).saved());
+        var first=service.save(owner,profileRequest(null,true,false));
+        assertTrue(first.saved());assertFalse(first.allowAi());assertNull(first.aiConsentedAt());
+        assertEquals(travelerPreferences().validated(),service.get(owner).preferences());
+        assertFalse(service.get(other).saved());
+        assertTrue(service.forAi(owner,trip,true).isEmpty());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.save(owner,profileRequest(null,true,true)));
+        var second=service.save(owner,profileRequest(first.revision(),true,true));
+        assertTrue(second.allowAi());assertNotNull(second.aiConsentedAt());assertNotEquals(first.revision(),second.revision());
+        assertTrue(service.forAi(owner,trip,true).isPresent());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.delete(owner,first.revision()));
+        service.delete(owner,second.revision());service.delete(owner,second.revision());
+        assertFalse(service.get(owner).saved());assertTrue(service.forAi(owner,trip,true).isEmpty());
+        var recreated=service.save(owner,profileRequest(null,true,true));
+        assertNotEquals(second.revision(),recreated.revision());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.delete(owner,second.revision()));
+    }
+
+    @Test
+    void travelerMemoryIsNotSharedWithParticipantsInvitationsOrPublicLinks() {
+        long owner=user(),member=user(),other=user(),trip=trip(owner),otherTrip=trip(other);
+        var service=travelerProfiles();
+        service.save(owner,profileRequest(null,true,true));service.save(member,profileRequest(null,true,true));
+        assertTrue(service.forAi(owner,trip,false).isEmpty());assertTrue(service.forAi(owner,otherTrip,true).isEmpty());
+        assertTrue(service.forAi(member,trip,true).isEmpty());assertTrue(service.forAi(owner,trip,true).isPresent());
+        jdbc.update("""
+                INSERT INTO invitations(trip_id,token_hash,created_by,created_at,expires_at)
+                VALUES(?,?,?,NOW(),(clock_timestamp() AT TIME ZONE 'UTC')+interval '1 hour')
+                """,trip,"secure-test-hash",owner);
+        assertTrue(service.forAi(owner,trip,true).isEmpty());
+        jdbc.update("UPDATE invitations SET revoked_at=NOW() WHERE trip_id=?",trip);
+        assertTrue(service.forAi(owner,trip,true).isPresent());
+        jdbc.update("INSERT INTO shared_links(trip_id,token,created_by,created_at) VALUES(?,?,?,NOW())",trip,"profile-test-token",owner);
+        assertTrue(service.forAi(owner,trip,true).isEmpty());
+        jdbc.update("UPDATE shared_links SET expires_at=(clock_timestamp() AT TIME ZONE 'UTC')-interval '1 hour' WHERE trip_id=?",trip);
+        assertTrue(service.forAi(owner,trip,true).isPresent());
+        jdbc.update("INSERT INTO trip_members(trip_id,user_id,role,created_at,created_by) VALUES(?,?,'PARTICIPANT',NOW(),?)",trip,member,owner);
+        assertTrue(service.forAi(owner,trip,true).isEmpty());assertTrue(service.forAi(member,trip,true).isEmpty());
+    }
+
+    @Test
+    void travelerProfileIsNotCopiedIntoQueuedJobAndConsentCanBeRevokedBeforeDispatch() {
+        long owner=user(),trip=trip(owner);
+        var profiles=travelerProfiles();
+        var profile=profiles.save(owner,profileRequest(null,true,true));
+        var job=itinerary.startGeneration(owner,trip,new GenerateItineraryRequest(false,null,null,null,true),key());
+        String payload=jdbc.queryForObject("SELECT request_payload FROM ai_generation_jobs WHERE id=?",String.class,job.jobId());
+        assertTrue(payload.contains("\"useTravelerProfile\":true"));
+        assertFalse(payload.contains("ACTIVE_RECREATION"));assertFalse(payload.contains("favoriteCategories"));
+        assertFalse(payload.contains("LOCAL_CUISINE"));
+        profiles.save(owner,profileRequest(profile.revision(),true,false));
+        assertTrue(profiles.forAi(owner,trip,true).isEmpty());assertNotNull(profiles.defaults(owner));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM traveler_profiles WHERE user_id=?",Integer.class,owner));
+    }
+
+    @Test
+    void deletingAccountCascadesPersonalProfileWithoutCreatingHistory() {
+        long owner=user();var service=travelerProfiles();service.save(owner,profileRequest(null,true,true));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM chat_messages WHERE user_id=?",Integer.class,owner));
+        jdbc.update("DELETE FROM users WHERE id=?",owner);
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM traveler_profiles WHERE user_id=?",Integer.class,owner));
+    }
+
     private ru.shturmanai.service.BudgetOptimizationService optimization() {
         return app.getBean(ru.shturmanai.service.BudgetOptimizationService.class);
     }
@@ -1341,7 +1423,7 @@ class GenerationQueueIntegrationTest {
         // Обычный worker, но mock-поставщики: любое повторное обращение обнаружится.
         new ru.shturmanai.ai.AiJobRunner(jobs,app.getBean(ItineraryApplyService.class),ai,weather,catalog,
                 app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class),app.getBean(ru.shturmanai.service.SwitchService.class),
-                true,app.getBean(tools.jackson.databind.json.JsonMapper.class),25).runNext();
+                true,app.getBean(tools.jackson.databind.json.JsonMapper.class),25,travelerProfiles()).runNext();
         org.mockito.Mockito.verifyNoInteractions(weather,catalog,ai);
         assertEquals(AiJobStatus.SUCCEEDED,jobs.getOwned(owner,job.jobId()).getStatus());
         assertEquals("new-library",jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?",String.class,park));
@@ -1483,7 +1565,7 @@ class GenerationQueueIntegrationTest {
         org.mockito.Mockito.clearInvocations(weather,catalog);
         new ru.shturmanai.ai.AiJobRunner(jobs,app.getBean(ItineraryApplyService.class),ai,weather,catalog,
                 app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class),app.getBean(ru.shturmanai.service.SwitchService.class),
-                true,json,25).runNext();
+                true,json,25,travelerProfiles()).runNext();
         org.mockito.Mockito.verifyNoInteractions(weather,catalog,ai);
         assertEquals(AiJobStatus.FAILED,jobs.getOwned(owner,job.jobId()).getStatus());
         assertEquals(oldFirst,pointSnapshot(first));

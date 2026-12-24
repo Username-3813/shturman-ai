@@ -49,6 +49,7 @@ public class AiJobRunner {
     private final boolean fallbackEnabled;
     private final JsonMapper jsonMapper;
     private final double candidateRadiusKm;
+    private final ru.shturmanai.service.TravelerProfileService travelerProfiles;
 
     public AiJobRunner(AiJobService jobService,
                        ItineraryApplyService applyService,
@@ -59,7 +60,7 @@ public class AiJobRunner {
                        ru.shturmanai.service.SwitchService switchService,
                        @Value("${app.generation.server-rules-fallback:true}") boolean fallbackEnabled,
                        JsonMapper jsonMapper,
-                       @Value("${app.generation.candidate-radius-km:25}") double candidateRadiusKm) {
+                       @Value("${app.generation.candidate-radius-km:25}") double candidateRadiusKm, ru.shturmanai.service.TravelerProfileService travelerProfiles) {
         this.jobService = jobService;
         this.applyService = applyService;
         this.aiClient = aiClient;
@@ -69,6 +70,7 @@ public class AiJobRunner {
         this.switchService = switchService;
         this.fallbackEnabled = fallbackEnabled;
         this.jsonMapper = jsonMapper;
+        this.travelerProfiles=travelerProfiles;
         this.candidateRadiusKm = Double.isFinite(candidateRadiusKm) ? Math.max(1, Math.min(50, candidateRadiusKm)) : 25;
     }
 
@@ -103,8 +105,12 @@ public class AiJobRunner {
             List<CatalogPlace> selected;
             try {
                 switchService.requireEnabled(ServiceSwitch.Service.AI);
-                selected = CatalogCandidates.select(aiClient.generateRoute(request, candidates).rawResponse(),
-                        candidates, jsonMapper);
+                // Читается заново после поиска/погоды; отзыв согласия в очереди исключает передачу профиля.
+                var profile=Boolean.TRUE.equals(request.useTravelerProfile())?travelerProfiles.forAi(claim.userId(),request.tripId(),true):
+                        java.util.Optional.<TravelerPreferences>empty();
+                var result=profile.isPresent()?aiClient.generateRoute(request,candidates,profile.get().routeHints(request.interests())):
+                        aiClient.generateRoute(request,candidates);
+                selected = CatalogCandidates.select(result.rawResponse(), candidates, jsonMapper);
                 // Обязательные объекты не зависят от выбора модели.
                 Map<String, CatalogPlace> merged = new LinkedHashMap<>();
                 for (CatalogPlace p : candidates) if (request.constraints().requiredIds().contains(p.externalId()))

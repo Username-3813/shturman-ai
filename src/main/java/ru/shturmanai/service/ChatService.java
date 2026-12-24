@@ -49,6 +49,7 @@ public class ChatService {
     private final IdempotencyService idempotencyService;
     private final JsonMapper jsonMapper;
     private final ChatExpenseProposalStore expenseProposals;
+    private final TravelerProfileService travelerProfiles;
     private final long timeoutSeconds;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -60,7 +61,7 @@ public class ChatService {
                        ru.shturmanai.service.quota.QuotaService quotaService,
                        ru.shturmanai.service.SwitchService switchService,
                        IdempotencyService idempotencyService,
-                       JsonMapper jsonMapper, ChatExpenseProposalStore expenseProposals,
+                       JsonMapper jsonMapper, ChatExpenseProposalStore expenseProposals, TravelerProfileService travelerProfiles,
                        @Value("${app.ai.chat-timeout-seconds}") long timeoutSeconds) {
         this.tripService = tripService;
         this.accessService = accessService;
@@ -72,6 +73,7 @@ public class ChatService {
         this.idempotencyService = idempotencyService;
         this.jsonMapper = jsonMapper;
         this.expenseProposals = expenseProposals;
+        this.travelerProfiles=travelerProfiles;
         this.timeoutSeconds = timeoutSeconds;
     }
 
@@ -116,9 +118,10 @@ public class ChatService {
                     ChatRequest chatRequest = chatStore.buildRequest(
                             tripId, request.dayPlanId(), userMessage.getContent(), userMessage.getId());
                     markExternalStarted.run();
-                    ChatResponse response = callAi(chatRequest);
-                    ChatMessage aiMessage = chatStore.saveAiReply(tripId, request.dayPlanId(), userMessage.getId(), response);
-                    return new ChatExchangeResponse(toResponse(userMessage), toResponse(aiMessage));
+                    boolean requested=Boolean.TRUE.equals(request.useTravelerProfile());
+                    ChatCompletion completion=callAi(userId,chatRequest,requested);
+                    ChatMessage aiMessage=chatStore.saveAiReply(tripId,request.dayPlanId(),userMessage.getId(),completion.response());
+                    return new ChatExchangeResponse(toResponse(userMessage),toResponse(aiMessage),requested?completion.profileUsed():null);
                 });
         // При повторе запроса история предложения могла измениться после подтверждения.
         if (result.replay() && result.value().aiMessage().metadata()!=null
@@ -126,7 +129,7 @@ public class ChatService {
             var current=chatMessageRepository.findById(result.value().aiMessage().id())
                     .filter(m->m.getTripId().equals(tripId))
                     .orElseThrow(()->new ru.shturmanai.exception.NotFoundException("Сообщение не найдено"));
-            return new ChatExchangeResponse(result.value().userMessage(),toResponse(current));
+            return new ChatExchangeResponse(result.value().userMessage(),toResponse(current),result.value().travelerProfileUsed());
         }
         return result.value();
     }
@@ -167,16 +170,21 @@ public class ChatService {
         return ChatMessageResponse.from(message, metadata);
     }
 
-    private ChatResponse callAi(ChatRequest request) {
-        var providerContext = ProviderCallContext.capture();
-        CompletableFuture<ChatResponse> future = CompletableFuture.supplyAsync(
-                () -> providerContext.call(() -> aiClient.chat(request)), executor);
+    private record ChatCompletion(ChatResponse response,boolean profileUsed) {}
+    private ChatCompletion callAi(Long userId,ChatRequest request,boolean requested) {
+        var providerContext=ProviderCallContext.capture();
+        CompletableFuture<ChatCompletion> future=CompletableFuture.supplyAsync(
+                () -> providerContext.call(()->{
+                    var profile=requested && !ru.shturmanai.ai.ChatExpenseIntent.mentionsExpense(request.message())?
+                            travelerProfiles.forAi(userId,request.tripId(),true):
+                            java.util.Optional.<ru.shturmanai.ai.TravelerPreferences>empty();
+                    var response=profile.isPresent()?aiClient.chat(request,profile.get()):aiClient.chat(request);
+                    return new ChatCompletion(response,profile.isPresent());
+                }),executor);
         try {
-            ChatResponse response = future.get(timeoutSeconds, TimeUnit.SECONDS);
-            if (response == null) {
-                throw new ExternalServiceException("AI вернул пустой ответ. Повтори позже");
-            }
-            return response;
+            ChatCompletion result=future.get(timeoutSeconds,TimeUnit.SECONDS);
+            if(result.response()==null) throw new ExternalServiceException("AI вернул пустой ответ. Повтори позже");
+            return result;
         } catch (TimeoutException e) {
             future.cancel(true);
             log.warn("AI не ответил за {} сек. по поездке {}", timeoutSeconds, request.tripId());

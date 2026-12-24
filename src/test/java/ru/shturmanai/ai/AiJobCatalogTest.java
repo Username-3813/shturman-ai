@@ -28,8 +28,9 @@ class AiJobCatalogTest {
     private final DgisCatalogClient catalog = mock(DgisCatalogClient.class);
     private final SwitchService switches = mock(SwitchService.class);
     private final RouteGenerationRequest request = CatalogGenerationTest.request(null, 10);
+    private final ru.shturmanai.service.TravelerProfileService profiles=mock(ru.shturmanai.service.TravelerProfileService.class);
     private final AiJobRunner runner = new AiJobRunner(jobs, apply, ai, weather, catalog,
-            new ServerRulesRouteBuilder(), switches, true, json, 25);
+            new ServerRulesRouteBuilder(), switches, true, json, 25,profiles);
 
     @BeforeEach
     void claim() {
@@ -159,6 +160,35 @@ class AiJobCatalogTest {
         verify(apply).applyPartial(eq(1L), eq(SelectionMode.SERVER_RULES), isNull(),
                 argThat(places -> places.size() == 2));
         verify(apply, never()).apply(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void profileReadOnlyAtDispatchAndRoutedAsMinimalHints() {
+        when(jobs.claimNext()).thenReturn(Optional.of(new AiJobService.ClaimedJob(1L,
+                json.writeValueAsString(request.withTravelerProfileUsage(true)),9L)));
+        when(catalog.search(anyString(),any(),any())).thenReturn(List.of(CatalogGenerationTest.place("a","Музей","55.790000")));
+        when(profiles.forAi(9L,request.tripId(),true)).thenReturn(Optional.of(TravelerPreferencesTest.preferences()));
+        when(ai.generateRoute(any(),anyList(),any(TravelerPreferences.RouteHints.class)))
+                .thenReturn(new RouteGenerationResult("{\"placeIds\":[\"a\"]}"));
+        runner.runNext();
+        var order=inOrder(catalog,profiles,ai);
+        order.verify(catalog).search(anyString(),any(),any());
+        order.verify(profiles).forAi(9L,request.tripId(),true);
+        order.verify(ai).generateRoute(any(),anyList(),argThat(h->h.favoriteCategories().isEmpty()
+                && h.dislikedCategories().contains(TravelerPreferences.Category.SHOPPING)));
+        verify(ai,never()).generateRoute(any(),anyList());
+    }
+
+    @Test
+    void revokedOrSharedProfileUsesOrdinaryRequestWithoutSecondCall() {
+        when(jobs.claimNext()).thenReturn(Optional.of(new AiJobService.ClaimedJob(1L,
+                json.writeValueAsString(request.withTravelerProfileUsage(true)),9L)));
+        when(catalog.search(anyString(),any(),any())).thenReturn(List.of(CatalogGenerationTest.place("a","Музей","55.790000")));
+        when(profiles.forAi(9L,request.tripId(),true)).thenReturn(Optional.empty());
+        when(ai.generateRoute(any(),anyList())).thenReturn(new RouteGenerationResult("{\"placeIds\":[\"a\"]}"));
+        runner.runNext();
+        verify(profiles).forAi(9L,request.tripId(),true);
+        verify(ai).generateRoute(any(),anyList());verify(ai,never()).generateRoute(any(),anyList(),any());
     }
 
 }
