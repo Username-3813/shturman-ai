@@ -43,7 +43,7 @@ public class BudgetRecalculator {
         var breakdown=BudgetMath.calculate(trip,points.findByDayPlanTripIdOrderByOrder(tripId),
                 expenses.findByTripIdOrderByCreatedAtDesc(tripId),limits.find(tripId));
         BigDecimal total=BudgetMath.money(trip.getBudget());
-        String revision=hash(total.toPlainString()+"|"+json.writeValueAsString(breakdown));
+        String revision=revisionOf(trip,breakdown);
         var state=BudgetState.of(breakdown.forecast(),total);
         if (state!=BudgetState.ORANGE || !revision.equals(trip.getBudgetConfirmedSignature())) {
             trip.setBudgetConfirmedAt(null);trip.setBudgetConfirmedSignature(null);
@@ -111,6 +111,10 @@ public class BudgetRecalculator {
         if(capSum.compareTo(total)>0) warnings.add("CATEGORY_LIMITS_ABOVE_TOTAL: сумма лимитов категорий больше общего бюджета");
         warnings.add("Проживание и билеты до города не входят в расчёт (ФТ-070)");
         return List.copyOf(warnings);
+    }
+
+    String revisionOf(Trip trip,BudgetBreakdown breakdown) {
+        return hash(BudgetMath.money(trip.getBudget()).toPlainString()+"|"+json.writeValueAsString(breakdown));
     }
 
     private String hash(String value) {

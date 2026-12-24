@@ -526,6 +526,113 @@ class GenerationQueueIntegrationTest {
         assertThrows(ru.shturmanai.exception.RouteChangedException.class,()->service.setPrice(owner,trip,point,kind,valid));
     }
 
+    private ru.shturmanai.service.BudgetOptimizationService optimization() {
+        return app.getBean(ru.shturmanai.service.BudgetOptimizationService.class);
+    }
+    private long[] optimizationRoute(long trip) {
+        LocalDate date=LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).plusDays(3);
+        jdbc.update("UPDATE trips SET start_date=?,end_date=?,budget=1000 WHERE id=?",date,date.plusDays(1),trip);
+        long day=jdbc.queryForObject("INSERT INTO day_plans(trip_id,day_number,date,title,summary,created_at,updated_at) VALUES (?,1,?,'Музеи','Два музея',NOW(),NOW()) RETURNING id",Long.class,trip,date);
+        long[] result=new long[2];
+        for(int i=0;i<2;i++) {
+            result[i]=jdbc.queryForObject("""
+                    INSERT INTO route_points(day_plan_id,type,name,order_index,source,dgis_id,catalog_verified_at,
+                    start_time,end_time,latitude,longitude,cost_estimate,cost_source,currency,visit_price_quality,
+                    visit_price_unit,visit_price_reference,visit_price_checked_on,created_at,updated_at)
+                    VALUES(?,'ATTRACTION',?,?,'SERVER',?,NOW(),?,?,55.79,49.10,?,'MANUAL','RUB','CONFIRMED',
+                    'PER_GROUP','Прайс музея',CURRENT_DATE,NOW(),NOW()) RETURNING id
+                    """,Long.class,day,"Музей "+i,i+1,"dgis-"+i,LocalTime.of(10+i*2,0),LocalTime.of(11+i*2,0),i==0?100:2000);
+        }
+        return result;
+    }
+    private int optimizationPoints(long trip) {
+        return jdbc.queryForObject("SELECT count(*)::int FROM route_points p JOIN day_plans d ON d.id=p.day_plan_id WHERE d.trip_id=?",Integer.class,trip);
+    }
+    @Test
+    void budgetOptimizationPreviewDoesNotMutateAndConfirmationIsIdempotent() {
+        long owner=user(),trip=trip(owner);long[] ids=optimizationRoute(trip);
+        long version=routeVersion(trip);
+        var service=optimization();var preview=service.preview(owner,trip,version,3);
+        assertEquals("READY",preview.state());
+        assertEquals(List.of(ids[1]),preview.plan().removals().stream().map(r->r.pointId()).toList());
+        assertEquals(0,new java.math.BigDecimal("2000").compareTo(preview.plan().knownSavings()));
+        assertEquals(version,routeVersion(trip));assertEquals(2,optimizationPoints(trip));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM budget_snapshots WHERE trip_id=?",Integer.class,trip));
+        assertEquals(preview.previewId(),service.preview(owner,trip,version,3).previewId());
+        var applied=service.confirm(owner,trip,preview.previewId(),version,preview.budgetRevision());
+        assertEquals("APPLIED",applied.state());assertTrue(applied.appliedRouteVersion()>version);
+        assertEquals(1,optimizationPoints(trip));
+        assertEquals(ids[0],jdbc.queryForObject("SELECT p.id FROM route_points p JOIN day_plans d ON d.id=p.day_plan_id WHERE d.trip_id=?",Long.class,trip));
+        assertEquals(applied.appliedRouteVersion(),service.confirm(owner,trip,preview.previewId(),version,preview.budgetRevision()).appliedRouteVersion());
+        assertEquals(1,optimizationPoints(trip));
+        assertEquals(0,new java.math.BigDecimal("100").compareTo(tripBudget().get(owner,trip).forecast()));
+    }
+
+    @Test
+    void budgetOptimizationRejectsStaleRevisionAndRouteAndExpiredPreview() {
+        long owner=user(),trip=trip(owner);optimizationRoute(trip);
+        var service=optimization();long version=routeVersion(trip);
+        var first=service.preview(owner,trip,version,3);
+        jdbc.update("INSERT INTO budget_category_limits(trip_id,category,amount) VALUES(?,'FOOD',200)",trip);
+        assertThrows(RouteChangedException.class,()->service.confirm(owner,trip,first.previewId(),version,first.budgetRevision()));
+        var second=service.preview(owner,trip,version,3);
+        jdbc.update("UPDATE trips SET version=version+1 WHERE id=?",trip);
+        assertThrows(RouteChangedException.class,()->service.confirm(owner,trip,second.previewId(),version,second.budgetRevision()));
+        var third=service.preview(owner,trip,routeVersion(trip),3);
+        jdbc.update("UPDATE budget_optimization_previews SET created_at=NOW()-interval '2 hours',expires_at=NOW()-interval '1 hour' WHERE trip_id=?",trip);
+        assertEquals("EXPIRED",service.find(owner,trip).state());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.confirm(owner,trip,third.previewId(),third.baseRouteVersion(),third.budgetRevision()));
+        assertEquals(2,optimizationPoints(trip));
+    }
+
+    @Test
+    void budgetOptimizationOnlyOwnerCanDecideAndRejectNeverDeletes() {
+        long owner=user(),trip=trip(owner),member=user(),other=user();optimizationRoute(trip);
+        jdbc.update("INSERT INTO trip_members(trip_id,user_id,role,created_at,created_by) VALUES(?,?,'PARTICIPANT',NOW(),?)",trip,member,owner);
+        var service=optimization();long version=routeVersion(trip);
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->service.preview(member,trip,version,3));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.preview(other,trip,version,3));
+        var preview=service.preview(owner,trip,version,3);
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->service.confirm(member,trip,preview.previewId(),version,preview.budgetRevision()));
+        assertEquals("REJECTED",service.reject(owner,trip,preview.previewId(),version,preview.budgetRevision()).state());
+        assertEquals("REJECTED",service.reject(owner,trip,preview.previewId(),version,preview.budgetRevision()).state());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.confirm(owner,trip,preview.previewId(),version,preview.budgetRevision()));
+        assertEquals(2,optimizationPoints(trip));assertEquals(version,routeVersion(trip));
+    }
+
+    @Test
+    void budgetOptimizationPreservesPaidTailAndCannotConfirmEmptyPreview() {
+        long owner=user(),trip=trip(owner);long[] ids=optimizationRoute(trip);
+        var request=new ru.shturmanai.service.BudgetService.ExpenseRequest(ru.shturmanai.entity.BudgetCategory.TICKETS,
+                new java.math.BigDecimal("100"),null,"Аванс",ids[1],ru.shturmanai.entity.BudgetArticleKind.VISIT,false,null);
+        tripBudget().addExpense(owner,trip,request,ru.shturmanai.entity.Expense.ExpenseSource.MANUAL);
+        var service=optimization();long version=routeVersion(trip);
+        var preview=service.preview(owner,trip,version,3);
+        assertTrue(preview.plan().removals().isEmpty());
+        assertThrows(BadRequestException.class,()->service.confirm(owner,trip,preview.previewId(),version,preview.budgetRevision()));
+        assertEquals(2,optimizationPoints(trip));assertEquals(1,expenseCount(trip));
+    }
+
+    @Test
+    void concurrentBudgetOptimizationConfirmationsApplyOnlyOnce() throws Exception {
+        long owner=user(),trip=trip(owner);optimizationRoute(trip);
+        var service=optimization();long version=routeVersion(trip);
+        var preview=service.preview(owner,trip,version,3);
+        var executor=Executors.newFixedThreadPool(2);
+        var start=new CountDownLatch(1);
+        try {
+            Callable<ru.shturmanai.dto.response.BudgetOptimizationPreviewResponse> action=()->{
+                start.await();
+                return service.confirm(owner,trip,preview.previewId(),version,preview.budgetRevision());
+            };
+            var first=executor.submit(action);var second=executor.submit(action);start.countDown();
+            var a=first.get(20,TimeUnit.SECONDS);var b=second.get(20,TimeUnit.SECONDS);
+            assertEquals("APPLIED",a.state());assertEquals(a.appliedRouteVersion(),b.appliedRouteVersion());
+            assertEquals(1,optimizationPoints(trip));
+            assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM audit_events WHERE event_type='BUDGET_OPTIMIZATION_APPLIED' AND entity_id=? AND metadata LIKE ?",Integer.class,String.valueOf(trip),"%"+preview.previewId()+"%"));
+        } finally { executor.shutdownNow(); }
+    }
+
     private ru.shturmanai.service.ChatExpenseProposalService chatExpense() {
         return app.getBean(ru.shturmanai.service.ChatExpenseProposalService.class);
     }
