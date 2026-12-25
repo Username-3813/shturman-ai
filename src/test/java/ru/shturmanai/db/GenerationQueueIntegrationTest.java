@@ -118,7 +118,7 @@ class GenerationQueueIntegrationTest {
         jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions, password_resets RESTART IDENTITY CASCADE");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%' OR key LIKE 'app.weather.monitor-%'");
         jdbc.update("UPDATE service_switches SET enabled=(service<>'REGISTRATION')");
-        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%' OR key LIKE 'app.quotas.partial-rebuild%' OR key='app.quotas.reserve-rebuild-per-day'");
+        jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%' OR key LIKE 'app.quotas.partial-rebuild%' OR key='app.quotas.reserve-rebuild-per-day' OR key LIKE 'app.catalog.%' OR key LIKE 'app.quotas.publication%'");
     }
 
     private void budgetSetting(String name, String value) {
@@ -783,6 +783,223 @@ class GenerationQueueIntegrationTest {
                 ru.shturmanai.ai.TravelerPreferences.Category.PARKS,1,0)));
         var expense=chat.saveUserMessage(member,trip,null,"Потратил 600 ₽ на обед");
         assertNull(chat.buildRequest(trip,null,expense.getContent(),expense.getId()).groupInterests());
+    }
+
+    private ru.shturmanai.service.catalog.PublicRouteService publicRoutes() {
+        return app.getBean(ru.shturmanai.service.catalog.PublicRouteService.class);
+    }
+    private void catalogSetting(String key,String value) {
+        jdbc.update("""
+                INSERT INTO app_settings(key,value,value_type,version,updated_at)
+                VALUES (?,?,'STRING',1,NOW()) ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                """,key,value);
+    }
+    private long catalogOperator() {long id=user();jdbc.update("UPDATE users SET role='OPS' WHERE id=?",id);return id;}
+    private void enableCatalog() {catalogSetting("app.catalog.publication-enabled","true");}
+    private long publicTrip(long owner) {
+        long trip=trip(owner);
+        long point=budgetPoint(trip);
+        jdbc.update("""
+                UPDATE route_points SET dgis_id=?,catalog_verified_at=NOW(),latitude=55.79,longitude=49.1,
+                  name='Музей центра',description='PRIVATE_POINT_NOTE',address='PRIVATE_ADDRESS',
+                  cost_estimate=1200,visit_price_quality='APPROXIMATE',visit_price_unit='PER_GROUP'
+                WHERE id=?
+                ""","verified-"+point,point);
+        jdbc.update("UPDATE trips SET title='PRIVATE_TRIP_TITLE',interests='[\"PRIVATE_INTEREST\"]' WHERE id=?",trip);
+        jdbc.update("UPDATE day_plans SET title='PRIVATE_DAY_TITLE',summary='PRIVATE_DAY_SUMMARY' WHERE trip_id=?",trip);
+        return trip;
+    }
+    private ru.shturmanai.dto.request.PublishRouteRequest publishRequest(long trip,String title) {
+        return new ru.shturmanai.dto.request.PublishRouteRequest(routeVersion(trip),title,"Поездка по культурным местам",
+                List.of(ru.shturmanai.ai.TravelerPreferences.Category.MUSEUMS),true,true);
+    }
+    private ru.shturmanai.service.catalog.PublicRoute.Query publicQuery() {
+        return new ru.shturmanai.service.catalog.PublicRoute.Query(null,null,null,null,null,null,null,null,null,null,null,
+                ru.shturmanai.service.catalog.PublicRoute.Sort.NEWEST,0,20);
+    }
+    private java.util.UUID approvedPublicRoute(long owner,long trip,long operator,String title) {
+        var service=publicRoutes();
+        var id=service.submit(owner,trip,publishRequest(trip,title)).detail().card().id();
+        service.decide(operator,id,ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null);
+        return id;
+    }
+
+    @Test
+    void publicCatalogDisabledUntilExplicitlyEnabledAndNoQuotaSpent() {
+        long owner=user(),trip=publicTrip(owner);
+        var service=publicRoutes();
+        assertThrows(ru.shturmanai.exception.ExternalServiceException.class,()->service.submit(owner,trip,publishRequest(trip,"Культурный маршрут")));
+        assertThrows(ru.shturmanai.exception.ExternalServiceException.class,()->service.list(null,publicQuery(),false));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM route_publications",Integer.class));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM usage_counters WHERE metric LIKE 'PUBLICATION%'",Integer.class));
+    }
+
+    @Test
+    void publicationIsOwnerOnlyModeratedSnapshotAndContainsNoPrivateTripFields() {
+        enableCatalog();
+        long owner=user(),member=user(),other=user(),operator=catalogOperator(),trip=publicTrip(owner);
+        joinTrip(owner,trip,member);
+        var service=publicRoutes();
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->service.submit(member,trip,publishRequest(trip,"Чужой маршрут")));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.submit(other,trip,publishRequest(trip,"Чужой маршрут")));
+        var request=publishRequest(trip,"Музеи Казани");
+        var pending=service.submit(owner,trip,request);var id=pending.detail().card().id();
+        assertEquals(ru.shturmanai.service.catalog.PublicRoute.Status.PENDING,pending.status());
+        assertTrue(service.list(null,publicQuery(),false).content().isEmpty());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.detail(null,id));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.favorite(other,id));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.submit(owner,trip,request));
+        assertEquals(1,service.reviewList(null,0,20).content().size());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM usage_counters WHERE metric='PUBLICATION'",Integer.class));
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->service.decide(other,id,ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null));
+        var approved=service.decide(operator,id,ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null);
+        assertEquals(ru.shturmanai.service.catalog.PublicRoute.Status.PUBLISHED,approved.status());
+        var detail=service.detail(null,id);
+        String serialized=app.getBean(tools.jackson.databind.json.JsonMapper.class).writeValueAsString(detail);
+        assertFalse(serialized.contains("PRIVATE_"));
+        assertFalse(serialized.contains("2027-05-10"));assertFalse(serialized.contains("sourceTripId"));
+        assertFalse(serialized.contains("ownerId"));assertFalse(serialized.contains("pointId"));
+        assertTrue(serialized.contains("Музей центра"));assertEquals("Музеи Казани",detail.card().title());
+        assertEquals(0,new java.math.BigDecimal("1200").compareTo(detail.card().estimatedBudgetPerPerson()));
+        jdbc.update("UPDATE route_points SET name='Изменённое место' WHERE day_plan_id IN (SELECT id FROM day_plans WHERE trip_id=?)",trip);
+        assertTrue(service.detail(null,id).days().getFirst().places().stream().anyMatch(p->p.name().equals("Музей центра")));
+        service.decide(operator,id,ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null);
+        assertEquals(1,jdbc.queryForObject("SELECT value FROM usage_counters WHERE subject_id=? AND metric='PUBLICATION' AND period_type='MONTH'",Integer.class,owner));
+    }
+
+    @Test
+    void unknownBudgetAndPrivatePointsAreNotPublishedAsFree() {
+        enableCatalog();long owner=user(),trip=publicTrip(owner);
+        jdbc.update("UPDATE route_points SET cost_estimate=NULL,visit_price_quality='UNKNOWN',visit_price_unit='PER_GROUP' WHERE day_plan_id IN (SELECT id FROM day_plans WHERE trip_id=?)",trip);
+        long day=dayIds(trip).getFirst();
+        jdbc.update("""
+                INSERT INTO route_points(day_plan_id,type,name,order_index,source,cost_source,currency,created_at,updated_at)
+                VALUES (?,'CUSTOM','PRIVATE_HOME',2,'USER','ESTIMATE','RUB',NOW(),NOW())
+                """,day);
+        var pending=publicRoutes().submit(owner,trip,publishRequest(trip,"Музеи"));
+        assertNull(pending.detail().card().estimatedBudgetPerPerson());
+        assertEquals(1,pending.detail().days().getFirst().places().size());
+        assertFalse(app.getBean(tools.jackson.databind.json.JsonMapper.class).writeValueAsString(pending.detail()).contains("PRIVATE_HOME"));
+        long noVerified=trip(owner);budgetPoint(noVerified);
+        assertThrows(BadRequestException.class,()->publicRoutes().submit(owner,noVerified,publishRequest(noVerified,"Нет объектов")));
+    }
+
+    @Test
+    void catalogFiltersAndFavoritesRatingsAreScopedAndIdempotent() {
+        enableCatalog();long owner=user(),other=user(),reader=user(),operator=catalogOperator(),trip=publicTrip(owner);
+        var service=publicRoutes();
+        var id=approvedPublicRoute(owner,trip,operator,"Музеи Казани");
+        service.favorite(reader,id);service.favorite(reader,id);
+        assertEquals(1,service.list(reader,publicQuery(),true).content().size());
+        assertTrue(service.list(other,publicQuery(),true).content().isEmpty());
+        assertTrue(service.detail(reader,id).card().favorite());assertFalse(service.detail(null,id).card().favorite());
+        assertEquals(1L,service.detail(other,id).card().favoriteCount());
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->service.rate(owner,id,5));
+        assertThrows(BadRequestException.class,()->service.rate(reader,id,6));
+        service.rate(reader,id,3);service.rate(reader,id,5);service.rate(other,id,3);
+        assertEquals(2L,service.detail(null,id).card().ratingCount());
+        assertEquals(0,new java.math.BigDecimal("4.00").compareTo(service.detail(null,id).card().rating()));
+        assertEquals(5,service.detail(reader,id).card().myRating());
+        assertNull(service.detail(null,id).card().myRating());
+        var filter=new ru.shturmanai.service.catalog.PublicRoute.Query("музеи","казань",2,2,new java.math.BigDecimal("1200"),
+                ru.shturmanai.ai.TravelerPreferences.Category.MUSEUMS,ru.shturmanai.ai.Pace.MODERATE,
+                ru.shturmanai.service.catalog.PublicRoute.Season.SPRING,ru.shturmanai.service.catalog.PublicRoute.GroupKind.SOLO,
+                true,new java.math.BigDecimal("4"),ru.shturmanai.service.catalog.PublicRoute.Sort.RATING,0,1);
+        assertEquals(id,service.list(null,filter,false).content().getFirst().id());
+        var missing=new ru.shturmanai.service.catalog.PublicRoute.Query("%",null,null,null,null,null,null,null,null,null,null,null,0,20);
+        assertTrue(service.list(null,missing,false).content().isEmpty());
+        service.unfavorite(reader,id);service.unfavorite(reader,id);
+        assertTrue(service.list(reader,publicQuery(),true).content().isEmpty());
+    }
+
+    @Test
+    void publicationQuotaCountsSuccessfulApprovalPerUtcMonthNotDay() {
+        enableCatalog();catalogSetting("app.quotas.publication-per-month","1");
+        long owner=user(),operator=catalogOperator(),first=publicTrip(owner),second=publicTrip(owner);
+        var service=publicRoutes();
+        var id=approvedPublicRoute(owner,first,operator,"Первый маршрут");
+        var pending=service.submit(owner,second,publishRequest(second,"Второй маршрут"));
+        var denied=assertThrows(ru.shturmanai.exception.QuotaExceededException.class,()->service.decide(operator,pending.detail().card().id(),
+                ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null));
+        assertEquals(java.time.LocalDate.now(java.time.ZoneOffset.UTC).withDayOfMonth(1).plusMonths(1),
+                denied.getResetAtUtc().atZone(java.time.ZoneOffset.UTC).toLocalDate());
+        assertEquals(ru.shturmanai.service.catalog.PublicRoute.Status.PENDING,service.own(owner,second).status());
+        service.withdraw(owner,first,id);
+        assertThrows(ru.shturmanai.exception.QuotaExceededException.class,()->service.decide(operator,pending.detail().card().id(),
+                ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null));
+        var limits=app.getBean(QuotaService.class).stateOf(owner,ru.shturmanai.service.quota.QuotaType.PUBLICATION);
+        assertEquals(0,limits.limitDay());assertEquals(1,limits.usedMonth());assertEquals(0,limits.remainingMonth());
+    }
+
+    @Test
+    void parallelApprovalOfSameSnapshotConsumesOnlyOnePublication() throws Exception {
+        enableCatalog();long owner=user(),operator=catalogOperator(),trip=publicTrip(owner);
+        var service=publicRoutes();
+        var id=service.submit(owner,trip,publishRequest(trip,"Одно одобрение")).detail().card().id();
+        var barrier=new CyclicBarrier(2);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            Callable<ru.shturmanai.service.catalog.PublicRoute.Submission> action=()->{
+                barrier.await(10,TimeUnit.SECONDS);
+                return service.decide(operator,id,ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null);
+            };
+            var first=pool.submit(action);var second=pool.submit(action);
+            assertEquals(ru.shturmanai.service.catalog.PublicRoute.Status.PUBLISHED,first.get(15,TimeUnit.SECONDS).status());
+            assertEquals(ru.shturmanai.service.catalog.PublicRoute.Status.PUBLISHED,second.get(15,TimeUnit.SECONDS).status());
+        }
+        assertEquals(1,jdbc.queryForObject("SELECT value FROM usage_counters WHERE subject_id=? AND metric='PUBLICATION' AND period_type='MONTH'",Integer.class,owner));
+    }
+
+    @Test
+    void rejectionAndWithdrawalHidePublicRouteAndCascadeInteractions() {
+        enableCatalog();long owner=user(),reader=user(),operator=catalogOperator(),trip=publicTrip(owner);
+        var service=publicRoutes();
+        var id=approvedPublicRoute(owner,trip,operator,"Музеи");
+        service.favorite(reader,id);service.rate(reader,id,4);
+        service.decide(operator,id,ru.shturmanai.service.catalog.PublicRoute.Action.REJECT,
+                ru.shturmanai.service.catalog.PublicRoute.Reason.PERSONAL_DATA);
+        assertTrue(service.list(reader,publicQuery(),true).content().isEmpty());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.detail(null,id));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.decide(operator,id,
+                ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null));
+        catalogSetting("app.catalog.publication-enabled","false");
+        service.withdraw(owner,trip,id);
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM route_publication_favorites",Integer.class));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM route_publication_ratings",Integer.class));
+        enableCatalog();var newId=approvedPublicRoute(owner,trip,operator,"Новый маршрут");
+        assertNotEquals(id,newId);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.withdraw(owner,trip,id));
+        jdbc.update("DELETE FROM trips WHERE id=?",trip);
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.detail(null,newId));
+    }
+
+    @Test
+    void submissionQuotaAndStaleVersionDoNotCreateDuplicateOrInvalidPublications() {
+        enableCatalog();catalogSetting("app.quotas.publication-submissions-per-day","1");
+        long owner=user(),first=publicTrip(owner),second=publicTrip(owner);
+        var service=publicRoutes();
+        var stale=publishRequest(first,"Музеи");
+        jdbc.update("UPDATE trips SET version=version+1 WHERE id=?",first);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.submit(owner,first,stale));
+        var id=service.submit(owner,first,publishRequest(first,"Первый маршрут")).detail().card().id();
+        service.withdraw(owner,first,id);
+        assertThrows(ru.shturmanai.exception.QuotaExceededException.class,()->service.submit(owner,second,publishRequest(second,"Второй маршрут")));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM route_publications",Integer.class));
+    }
+
+    @Test
+    void catalogIsPublicOnlyForReadsAndOpsEndpointsStayRestricted() throws Exception {
+        enableCatalog();long owner=account(),operator=catalogOperator(),trip=publicTrip(owner);
+        var id=approvedPublicRoute(owner,trip,operator,"Музеи");
+        var auth=app.getBean(AuthService.class);
+        String token=auth.login(new LoginRequest(email(owner),"OldPass123")).accessToken();
+        try(var client=HttpClient.newHttpClient()) {
+            assertEquals(200,http(client,"GET","/api/v1/public-routes",null,null,null,null).statusCode());
+            assertEquals(400,http(client,"GET","/api/v1/public-routes?sort=INVALID",null,null,null,null).statusCode());
+            assertEquals(200,http(client,"GET","/api/v1/public-routes/"+id,null,null,null,null).statusCode());
+            assertEquals(401,http(client,"PUT","/api/v1/public-routes/"+id+"/favorite",null,null,null,null).statusCode());
+            assertEquals(401,http(client,"GET","/api/v1/users/me/favorite-routes",null,null,null,null).statusCode());
+            assertEquals(403,http(client,"GET","/api/v1/ops/route-publications",null,null,null,token).statusCode());
+        }
     }
 
     private ru.shturmanai.service.BudgetOptimizationService optimization() {

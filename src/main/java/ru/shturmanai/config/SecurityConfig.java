@@ -55,7 +55,8 @@ public class SecurityConfig {
                     .accessDeniedHandler(errorHandler))
             .authorizeHttpRequests(auth -> auth
                     .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/auth/registration-config",
-                            "/api/v1/auth/password/config", "/api/v1/share/{token}").permitAll()
+                            "/api/v1/auth/password/config", "/api/v1/share/{token}",
+                            "/api/v1/public-routes", "/api/v1/public-routes/{id}").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/register",
                             "/api/v1/auth/refresh", "/api/v1/auth/logout",
                             "/api/v1/auth/password/request", "/api/v1/auth/password/confirm").permitAll()

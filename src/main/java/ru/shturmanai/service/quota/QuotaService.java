@@ -204,6 +204,16 @@ public class QuotaService {
     // ------------------------------------------------------------------
 
     private void consumeInternal(Long userId, QuotaType type, boolean reserveAllowed) {
+        if (type==QuotaType.PUBLICATION || type==QuotaType.PUBLICATION_SUBMISSION) {
+            LocalDate today=LocalDate.now(ZoneOffset.UTC);
+            boolean monthly=type==QuotaType.PUBLICATION;
+            LocalDate period=monthly?today.withDayOfMonth(1):today;
+            int limit=limitOf(type,false,monthly?UsageCounter.PeriodType.MONTH:UsageCounter.PeriodType.DAY);
+            if(limit<1 || limit>10000) throw new ru.shturmanai.exception.ExternalServiceException("Не настроен допустимый лимит публикаций");
+            if(counterRepository.tryConsumeNative("USER",userId,monthly?"MONTH":"DAY",period,type.metric(),1,limit)!=1)
+                throw new QuotaExceededException(type,(monthly?period.plusMonths(1):period.plusDays(1)).atStartOfDay().toInstant(ZoneOffset.UTC),false);
+            return;
+        }
         boolean consumed = consume(UsageCounter.Scope.USER, userId, type, false);
         if (consumed) return;
 
@@ -280,7 +290,7 @@ public class QuotaService {
 
     public int limitOf(QuotaType type, boolean reserve, UsageCounter.PeriodType period) {
         String key = switch (period) {
-            case DAY -> reserve ? reserveDayKey(type) : "app.quotas." + type.dayKey();
+            case DAY -> type.dayKey()==null?null:reserve ? reserveDayKey(type) : "app.quotas." + type.dayKey();
             case MONTH -> type.hasMonthlyLimit() ? "app.quotas." + type.monthKey() : null;
             case MINUTE -> type.hasMinuteLimit() ? "app.quotas." + type.minuteKey() : null;
         };
@@ -363,10 +373,14 @@ public class QuotaService {
                 warnings.add("Использовано " + percent + "% дневного лимита «" + type.label() + "»");
             }
         }
+        if(type==QuotaType.PUBLICATION && remainingMonth!=null && limitMonth>0
+                && 100L*usedMonth>=80L*limitMonth) {
+            warnings.add("Месячный лимит публикаций: использовано "+usedMonth+" из "+limitMonth);
+        }
         return new QuotaState(type, type.label(), usedDay, limitDay, remainingDay,
                 usedMonth, limitMonth, remainingMonth,
                 Math.max(0, reserveLimit - reserveUsed),
-                nextDayResetUtc(), List.copyOf(warnings));
+                type==QuotaType.PUBLICATION?today.withDayOfMonth(1).plusMonths(1).atStartOfDay().toInstant(ZoneOffset.UTC):nextDayResetUtc(), List.copyOf(warnings));
     }
 
     /** Момент сброса суточных квот: 00:00 UTC следующих суток (НФТ-046). */
@@ -403,6 +417,7 @@ public class QuotaService {
             java.util.Map.entry("app.quotas.weather-advice-per-day", 3),
             java.util.Map.entry("app.quotas.pdf-export-per-day", 10),
             java.util.Map.entry("app.quotas.publication-per-month", 5),
+            java.util.Map.entry("app.quotas.publication-submissions-per-day", 5),
             java.util.Map.entry("app.quotas.reserve-chat-per-day", 10),
             java.util.Map.entry("app.quotas.reserve-rebuild-per-day", 2)
     );

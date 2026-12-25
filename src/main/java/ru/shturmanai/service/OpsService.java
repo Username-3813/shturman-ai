@@ -138,7 +138,12 @@ public class OpsService {
             WeatherMonitorPolicy.validateSetting(key,value,reason);
             budgetLock.acquire();
         }
-        if (key.equals("app.quotas.full-generation-per-day") || key.equals("app.quotas.full-generation-attempts-per-day")) {
+        if (key.equals("app.catalog.publication-enabled")) {
+            if(value==null || !(value.equals("true") || value.equals("false")) || reason==null || reason.isBlank() || reason.length()>500)
+                throw new BadRequestException("Укажи true/false и основание изменения доступности публичного каталога");
+        }
+        if (key.equals("app.quotas.full-generation-per-day") || key.equals("app.quotas.full-generation-attempts-per-day")
+                || key.equals("app.quotas.publication-per-month") || key.equals("app.quotas.publication-submissions-per-day")) {
             try {
                 int n = Integer.parseInt(value.trim());
                 if (n <= 0 || n > 10000 || reason == null || reason.isBlank() || reason.length() > 500)

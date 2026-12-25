@@ -43,7 +43,8 @@ public class QuotaExceededException extends RuntimeException {
             case PACKING -> "Дневной лимит генерации списка вещей исчерпан. Восстановление в " + reset + " UTC";
             case WEATHER_ADVICE -> "Дневной лимит погодных советов исчерпан. Восстановление в " + reset + " UTC";
             case PDF_EXPORT -> "Дневной лимит экспорта PDF исчерпан. Восстановление в " + reset + " UTC";
-            case PUBLICATION -> "Месячный лимит публикаций исчерпан";
+            case PUBLICATION -> "Месячный лимит публикаций исчерпан. Восстановление: " + resetAtUtc.atZone(ZoneOffset.UTC).toLocalDate();
+            case PUBLICATION_SUBMISSION -> "Дневной лимит заявок на публикацию исчерпан";
         };
         return base;
     }

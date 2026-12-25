@@ -106,6 +106,10 @@ app:
       month:
         money-kopecks: 0
 
+  # Закрыто до подтверждения права на публичное распространение данных каталога.
+  catalog:
+    publication-enabled: false
+
   # Раздельные квоты пользователей (ТЗ 5.0, раздел 0.9 и НФТ-046). Сутки UTC.
   # Значения можно переопределить в БД через OPS-панель (app_settings) без пересборки.
   quotas:
@@ -122,6 +126,7 @@ app:
     weather-advice-per-day: 3
     pdf-export-per-day: 10
     publication-per-month: 5
+    publication-submissions-per-day: 5
     # Резерв путешественника: в даты активной поездки сверх основной квоты (ТЗ 0.9)
     reserve-chat-per-day: 10
     reserve-rebuild-per-day: 2

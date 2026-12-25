@@ -32,7 +32,7 @@ public class MyLimitsService {
             QuotaType.PACKING,
             QuotaType.WEATHER_ADVICE,
             QuotaType.PDF_EXPORT,
-            QuotaType.PUBLICATION);
+            QuotaType.PUBLICATION,QuotaType.PUBLICATION_SUBMISSION);
 
     private final QuotaService quotaService;
     private final TripRepository tripRepository;
@@ -65,6 +65,7 @@ public class MyLimitsService {
                     state.limitMonth(),
                     state.remainingMonth(),
                     state.reserveRemaining(),
+                    state.resetAtUtc().toString(),
                     summary(type, state),
                     state.warnings()));
         }
@@ -96,6 +97,7 @@ public class MyLimitsService {
 
     /** Подпись по примеру ТЗ 0.9: «Осталась 1 из 2 за сутки». */
     private String summary(QuotaType type, QuotaService.QuotaState state) {
+        if(type==QuotaType.PUBLICATION) return "Осталось "+state.remainingMonth()+" из "+state.limitMonth()+" за месяц";
         if (state.limitDay() <= 0) return "Без суточного лимита";
         int remaining = state.remainingDay();
         if (remaining == 0 && state.reserveRemaining() > 0) {

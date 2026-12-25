@@ -23,6 +23,7 @@ public record MyLimitsResponse(
             Integer limitMonth,
             Integer remainingMonth,
             int reserveRemaining,
+            String resetAtUtc,
             @Schema(description = "Подпись вида «Осталась 1 из 2 за сутки»") String summary,
             List<String> warnings
     ) {

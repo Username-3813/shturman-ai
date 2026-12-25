@@ -35,7 +35,10 @@ public enum QuotaType {
     PDF_EXPORT("pdf-export-per-day", false, false),
 
     /** Публикация: 5 за месяц (считается успешное размещение). */
-    PUBLICATION("publication-per-month", false, false);
+    PUBLICATION(null, "publication-per-month", false, false),
+
+    /** Принятая заявка на модерацию, отдельно от успешных публикаций. */
+    PUBLICATION_SUBMISSION("publication-submissions-per-day", false, false);
 
     /** Ключ настройки суточного (или единственного) лимита в app.quotas / app_settings. */
     private final String dayKey;
@@ -106,6 +109,7 @@ public enum QuotaType {
             case WEATHER_ADVICE -> "Погодные советы";
             case PDF_EXPORT -> "Экспорт PDF";
             case PUBLICATION -> "Публикация";
+            case PUBLICATION_SUBMISSION -> "Заявка на публикацию";
         };
     }
 }

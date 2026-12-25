@@ -49,6 +49,12 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.BAD_REQUEST, "Тело запроса не удалось прочитать", request, List.of());
     }
 
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ErrorResponse> handleParameterType(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex,HttpServletRequest request) {
+        return build(HttpStatus.BAD_REQUEST,"Некорректный параметр: "+ex.getName(),request,List.of());
+    }
+
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<ErrorResponse> handleBadRequest(BadRequestException ex, HttpServletRequest request) {
         return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request, List.of());
