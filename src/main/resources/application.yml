@@ -127,6 +127,7 @@ app:
     pdf-export-per-day: 10
     publication-per-month: 5
     publication-submissions-per-day: 5
+    publication-reports-per-day: 5
     # Резерв путешественника: в даты активной поездки сверх основной квоты (ТЗ 0.9)
     reserve-chat-per-day: 10
     reserve-rebuild-per-day: 2

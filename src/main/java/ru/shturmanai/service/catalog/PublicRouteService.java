@@ -51,7 +51,7 @@ public class PublicRouteService {
         this.jdbc=jdbc;this.trips=trips;this.days=days;this.points=points;this.access=access;
         this.quota=quota;this.risks=risks;this.settings=settings;this.audit=audit;this.json=json;
     }
-    private record Locked(UUID id,long owner,Status status,Reason reason) {}
+    record Locked(UUID id,long owner,Status status,Reason reason) {}
     private record Stored(Card card,Status status,long version,Instant submitted,Instant decided,Reason reason,String itinerary) {}
 
     @Transactional
@@ -71,12 +71,12 @@ public class PublicRouteService {
         jdbc.update("""
                 INSERT INTO route_publications(id,source_trip_id,source_route_version,status,title,description,city,city_key,search_text,
                   duration_days,attraction_count,estimated_per_person,budget_completeness,pace,season,group_kind,
-                  family_suitable,categories,itinerary,submitted_at)
-                VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?,?,?,?,?,?,?,string_to_array(?,','),?,clock_timestamp())
+                  family_suitable,categories,itinerary,city_latitude,city_longitude,city_timezone,submitted_at)
+                VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?,?,?,?,?,?,?,string_to_array(?,','),?,?,?,?,clock_timestamp())
                 """,id,tripId,trip.getVersion(),snapshot.title(),snapshot.description(),snapshot.city(),normalize(snapshot.city()),
                 normalize(snapshot.title()+"\n"+snapshot.description()+"\n"+snapshot.city()),snapshot.duration(),
                 snapshot.attractions(),snapshot.budget(),snapshot.completeness(),trip.getPace().name(),snapshot.season().name(),
-                snapshot.groupKind().name(),snapshot.familySuitable(),String.join(",",snapshot.categories().stream().map(Enum::name).toList()),itinerary);
+                snapshot.groupKind().name(),snapshot.familySuitable(),String.join(",",snapshot.categories().stream().map(Enum::name).toList()),itinerary,trip.getCityLatitude(),trip.getCityLongitude(),trip.getCityTimezone());
         audit.record(user,AuditEvent.ActorType.USER,"ROUTE_PUBLICATION_SUBMITTED","PUBLICATION",id,Map.of());
         return submission(find(user,"p.id=?",id));
     }
@@ -174,8 +174,7 @@ public class PublicRouteService {
 
     @Transactional
     public Submission decide(Long operator,UUID id,Action action,Reason reason) {
-        if(!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND role IN ('OPS','ADMIN'))",Boolean.class,operator)))
-            throw new ForbiddenException("Доступ к модерации только для OPS");
+        requireOperator(operator);
         if(action==null || (action==Action.APPROVE && reason!=null) || (action==Action.REJECT && reason==null))
             throw new BadRequestException("Укажи решение и причину только при отклонении");
         var row=lock(id);
@@ -198,17 +197,34 @@ public class PublicRouteService {
         return submission(find(null,"p.id=?",id));
     }
 
+    void requireOperator(Long operator) {
+        if(!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND role IN ('OPS','ADMIN'))",Boolean.class,operator)))
+            throw new ForbiddenException("Доступ к модерации только для OPS");
+    }
+
+    record CopySource(Detail detail, ru.shturmanai.integration.geocoding.GeocodeResult location) {}
+
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    CopySource copySource(UUID id) {
+        requireEnabled();requirePublished(lock(id));
+        var location=jdbc.queryForObject("SELECT city,city_latitude,city_longitude,city_timezone FROM route_publications WHERE id=?",
+                (rs,n)->new ru.shturmanai.integration.geocoding.GeocodeResult(rs.getString(1),rs.getBigDecimal(2),rs.getBigDecimal(3),rs.getString(4)),id);
+        if(location==null || location.latitude()==null || location.longitude()==null || location.timezone()==null)
+            throw new ConflictException("У старой публикации нет снимка геоданных. Нужна повторная публикация");
+        return new CopySource(detail(find(null,"p.id=?",id)),location);
+    }
+
     private Trip lockOwner(Long user,Long trip) {
         trips.findByIdForUpdate(trip).orElseThrow(()->new NotFoundException("Поездка не найдена"));
         return access.editable(user,trip);
     }
-    private void requireEnabled() {
+    void requireEnabled() {
         if(!settings.getBool(ENABLED,false)) throw new ExternalServiceException("Публичный каталог пока отключён");
     }
-    private static void requirePublished(Locked row) {
+    static void requirePublished(Locked row) {
         if(row.status()!=Status.PUBLISHED) throw new NotFoundException("Публикация не найдена");
     }
-    private Locked lock(UUID id) {
+    Locked lock(UUID id) {
         var row=jdbc.query("""
                 SELECT p.id,t.owner_id,p.status,p.moderation_reason
                 FROM route_publications p JOIN trips t ON t.id=p.source_trip_id WHERE p.id=? FOR UPDATE OF p

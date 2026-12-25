@@ -78,9 +78,22 @@ public class TripService {
 
     @Transactional
     public Trip create(Long userId, CreateTripRequest request) {
+        return createWithLocation(userId,request,()->geocodingClient.geocode(request.city()));
+    }
+
+    /** Только серверный снимок геокодированных данных, никогда координаты из HTTP-запроса. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Trip createFromPublication(Long userId, CreateTripRequest request, GeocodeResult location) {
+        if(location==null || !request.city().equals(location.city()))
+            throw new ConflictException("Город снимка не подтверждён");
+        return createWithLocation(userId,request,()->location);
+    }
+
+    private Trip createWithLocation(Long userId, CreateTripRequest request, java.util.function.Supplier<GeocodeResult> location) {
         if(request.currency()!=null && !"RUB".equalsIgnoreCase(request.currency().trim())) throw new BadRequestException("Поддерживается только RUB");
         validateDates(request.startDate(), request.endDate());
         validateDuration(request.startDate(), request.endDate());
+        tripRepository.lockOwnerForCreation(userId);
         validateTripLimit(userId);
         int adults = request.adultsCount() != null ? request.adultsCount() : request.peopleCount();
         int children = request.childrenCount() != null ? request.childrenCount() : 0;
@@ -89,7 +102,7 @@ public class TripService {
         var defaults=Boolean.TRUE.equals(request.applyTravelerProfileDefaults())?travelerProfiles.defaults(userId):null;
         if(request.maxDailyWalkingKm()!=null && (request.maxDailyWalkingKm()<1 || request.maxDailyWalkingKm()>50))
             throw new BadRequestException("maxDailyWalkingKm: от 1 до 50");
-        GeocodeResult geo = geocodingClient.geocode(request.city());
+        GeocodeResult geo = location.get();
 
         Trip trip = new Trip();
         trip.setOwnerId(userId);

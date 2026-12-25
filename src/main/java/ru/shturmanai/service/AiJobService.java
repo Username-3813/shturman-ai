@@ -73,9 +73,16 @@ public class AiJobService {
 
     @Transactional
     public AiGenerationJob createPending(Long userId, Long tripId, GenerateItineraryRequest request) {
+        return createPending(userId,tripId,request,null);
+    }
+
+    @Transactional
+    public AiGenerationJob createPending(Long userId, Long tripId, GenerateItineraryRequest request,String templateCity) {
         queueGuard.checkCapacity();
         Trip trip = tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
         tripService.getOwnedEditable(userId, tripId);
+        if(templateCity!=null && !templateCity.equals(trip.getCity()))
+            throw new ConflictException("Город поездки отличается от города шаблона");
 
         if (jobRepository.existsByTripIdAndStatusIn(tripId, ACTIVE))
             throw new ConflictException("Генерация маршрута уже выполняется");

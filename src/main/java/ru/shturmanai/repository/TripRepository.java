@@ -15,6 +15,9 @@ import org.springframework.data.repository.query.Param;
 
 public interface TripRepository extends JpaRepository<Trip, Long> {
 
+    @Query(value="SELECT id FROM users WHERE id=:ownerId FOR NO KEY UPDATE",nativeQuery=true)
+    Long lockOwnerForCreation(@Param("ownerId") Long ownerId);
+
     long countByOwnerIdAndStatusIn(Long ownerId, java.util.Set<ru.shturmanai.entity.TripStatus> statuses);
 
 

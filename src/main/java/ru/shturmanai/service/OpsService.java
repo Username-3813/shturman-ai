@@ -143,7 +143,7 @@ public class OpsService {
                 throw new BadRequestException("Укажи true/false и основание изменения доступности публичного каталога");
         }
         if (key.equals("app.quotas.full-generation-per-day") || key.equals("app.quotas.full-generation-attempts-per-day")
-                || key.equals("app.quotas.publication-per-month") || key.equals("app.quotas.publication-submissions-per-day")) {
+                || key.equals("app.quotas.publication-per-month") || key.equals("app.quotas.publication-submissions-per-day") || key.equals("app.quotas.publication-reports-per-day")) {
             try {
                 int n = Integer.parseInt(value.trim());
                 if (n <= 0 || n > 10000 || reason == null || reason.isBlank() || reason.length() > 500)

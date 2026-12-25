@@ -32,7 +32,7 @@ public class MyLimitsService {
             QuotaType.PACKING,
             QuotaType.WEATHER_ADVICE,
             QuotaType.PDF_EXPORT,
-            QuotaType.PUBLICATION,QuotaType.PUBLICATION_SUBMISSION);
+            QuotaType.PUBLICATION,QuotaType.PUBLICATION_SUBMISSION,QuotaType.PUBLICATION_REPORT);
 
     private final QuotaService quotaService;
     private final TripRepository tripRepository;

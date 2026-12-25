@@ -38,7 +38,10 @@ public enum QuotaType {
     PUBLICATION(null, "publication-per-month", false, false),
 
     /** Принятая заявка на модерацию, отдельно от успешных публикаций. */
-    PUBLICATION_SUBMISSION("publication-submissions-per-day", false, false);
+    PUBLICATION_SUBMISSION("publication-submissions-per-day", false, false),
+
+    /** Жалобы на опубликованные маршруты. Повтор той же жалобы не расходует квоту. */
+    PUBLICATION_REPORT("publication-reports-per-day", false, false);
 
     /** Ключ настройки суточного (или единственного) лимита в app.quotas / app_settings. */
     private final String dayKey;
@@ -110,6 +113,7 @@ public enum QuotaType {
             case PDF_EXPORT -> "Экспорт PDF";
             case PUBLICATION -> "Публикация";
             case PUBLICATION_SUBMISSION -> "Заявка на публикацию";
+            case PUBLICATION_REPORT -> "Жалоба на публикацию";
         };
     }
 }

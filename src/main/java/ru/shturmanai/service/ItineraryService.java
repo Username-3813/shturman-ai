@@ -50,15 +50,26 @@ public class ItineraryService {
 
     public GenerateJobResponse startGeneration(Long userId, Long tripId, GenerateItineraryRequest request,
                                                String idempotencyKey) {
+        return startGeneration(userId,tripId,request,idempotencyKey,null);
+    }
+
+    public GenerateJobResponse startPublicationAdaptation(Long userId,Long tripId,GenerateItineraryRequest request,
+                                                          String idempotencyKey,String templateCity) {
+        return startGeneration(userId,tripId,request,idempotencyKey,java.util.Objects.requireNonNull(templateCity));
+    }
+
+    private GenerateJobResponse startGeneration(Long userId,Long tripId,GenerateItineraryRequest request,
+                                                String idempotencyKey,String templateCity) {
         // Повтор должен пройти актуальную проверку доступа, но не проверку вместимости или статуса.
         Trip trip = tripService.getOwned(userId, tripId);
         if (!userId.equals(trip.getOwnerId())) throw new ForbiddenException("Генерация доступна владельцу поездки");
         risks.requireEligible(userId);
-        return idempotencyService.execute(userId, "POST:/trips/itinerary/generate", idempotencyKey,
+        return idempotencyService.execute(userId, templateCity==null?"POST:/trips/itinerary/generate":"POST:/trips/publication-template/adapt", idempotencyKey,
                 new IdempotencyService.TargetRequest(tripId, request), GenerateJobResponse.class, 202,
                 () -> {
                     switchService.requireEnabled(ServiceSwitch.Service.GENERATION);
-                    AiGenerationJob job = aiJobService.createPending(userId, tripId, request);
+                    AiGenerationJob job = templateCity==null?aiJobService.createPending(userId, tripId, request)
+                            :aiJobService.createPending(userId,tripId,request,templateCity);
                     // Никакого запуска в транзакции: worker читает только зафиксированные PENDING.
                     return GenerateJobResponse.from(job, aiJobService.warningsOf(job));
                 }).value();

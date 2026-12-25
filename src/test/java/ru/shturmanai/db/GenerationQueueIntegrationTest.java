@@ -999,7 +999,196 @@ class GenerationQueueIntegrationTest {
             assertEquals(401,http(client,"PUT","/api/v1/public-routes/"+id+"/favorite",null,null,null,null).statusCode());
             assertEquals(401,http(client,"GET","/api/v1/users/me/favorite-routes",null,null,null,null).statusCode());
             assertEquals(403,http(client,"GET","/api/v1/ops/route-publications",null,null,null,token).statusCode());
+            assertEquals(401,http(client,"POST","/api/v1/public-routes/"+id+"/copy","{}",null,null,null).statusCode());
+            assertEquals(401,http(client,"POST","/api/v1/public-routes/"+id+"/reports","{}",null,null,null).statusCode());
+            assertEquals(401,http(client,"GET","/api/v1/public-routes/"+id+"/my-report",null,null,null,null).statusCode());
+            assertEquals(403,http(client,"GET","/api/v1/ops/route-publication-reports",null,null,null,token).statusCode());
         }
+    }
+
+    private ru.shturmanai.service.catalog.PublicationTemplateService templates() {
+        return app.getBean(ru.shturmanai.service.catalog.PublicationTemplateService.class);
+    }
+    private ru.shturmanai.service.catalog.PublicationReportService reports() {
+        return app.getBean(ru.shturmanai.service.catalog.PublicationReportService.class);
+    }
+    private ru.shturmanai.service.catalog.PublicationTemplateService.CopyRequest copyRequest(String title) {
+        return new ru.shturmanai.service.catalog.PublicationTemplateService.CopyRequest(title,LocalDate.of(2027,6,1),
+                LocalDate.of(2027,6,3),new java.math.BigDecimal("24000"),2,1,null,null,"WALK",false,8);
+    }
+    private ru.shturmanai.service.catalog.PublicationTemplateService.AdaptRequest adaptRequest(long version,List<String> ids) {
+        return new ru.shturmanai.service.catalog.PublicationTemplateService.AdaptRequest(version,ids,LocalTime.of(12,0),
+                LocalTime.of(15,0),false,null,false);
+    }
+
+    @Test
+    void copyUsesImmutableSnapshotAndOwnParametersWithoutPaidCalls() {
+        enableCatalog();long author=user(),reader=user(),operator=catalogOperator(),original=publicTrip(author);
+        var id=approvedPublicRoute(author,original,operator,"Путеводитель");
+        var expected=publicRoutes().detail(null,id).days();
+        jdbc.update("UPDATE trips SET city='Другой город',city_latitude=42,city_longitude=43,city_timezone='Europe/Samara' WHERE id=?",original);
+        var request=copyRequest("Моя поездка");
+        String key=key();var copied=templates().copy(reader,id,request,key);
+        assertEquals(copied,templates().copy(reader,id,request,key));
+        assertThrows(IdempotencyException.class,()->templates().copy(reader,id,copyRequest("Другие даты"),key));
+        var trip=app.getBean(ru.shturmanai.service.TripService.class).requireOwner(reader,copied.tripId());
+        assertEquals("Казань",trip.getCity());
+        assertEquals(0,new java.math.BigDecimal("55.79").compareTo(trip.getCityLatitude()));
+        assertEquals("Europe/Moscow",trip.getCityTimezone());
+        assertEquals("Моя поездка",trip.getTitle());assertEquals(request.startDate(),trip.getStartDate());
+        assertEquals(request.endDate(),trip.getEndDate());assertEquals(3,trip.getPeopleCount());
+        assertEquals(0,request.budget().compareTo(trip.getBudget()));
+        assertEquals(ru.shturmanai.entity.TripStatus.DRAFT,trip.getStatus());
+        assertEquals(routeVersion(copied.tripId()),copied.routeVersion());
+        assertEquals(expected,templates().template(reader,copied.tripId()).days());
+        String snapshot=app.getBean(tools.jackson.databind.json.JsonMapper.class).writeValueAsString(templates().template(reader,copied.tripId()));
+        assertFalse(snapshot.contains("PRIVATE_"));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM day_plans WHERE trip_id=?",Integer.class,copied.tripId()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM ai_generation_jobs WHERE trip_id=?",Integer.class,copied.tripId()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM provider_usage",Integer.class));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->templates().template(author,copied.tripId()));
+        publicRoutes().withdraw(author,original,id);
+        assertEquals(expected,templates().template(reader,copied.tripId()).days());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->templates().copy(reader,id,request,key()));
+        assertEquals(copied,templates().copy(reader,id,request,key));
+    }
+
+    @Test
+    void copyRejectsPendingDisabledAndLegacyWithoutGeoAndEnforcesTripLimit() {
+        enableCatalog();long author=user(),reader=user(),operator=catalogOperator(),original=publicTrip(author);
+        var request=copyRequest("Путешествие");
+        var id=publicRoutes().submit(author,original,publishRequest(original,"Музеи")).detail().card().id();
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->templates().copy(reader,id,request,key()));
+        publicRoutes().decide(operator,id,ru.shturmanai.service.catalog.PublicRoute.Action.APPROVE,null);
+        catalogSetting("app.catalog.publication-enabled","false");
+        assertThrows(ru.shturmanai.exception.ExternalServiceException.class,()->templates().copy(reader,id,request,key()));
+        enableCatalog();
+        jdbc.update("UPDATE route_publications SET city_latitude=NULL,city_longitude=NULL,city_timezone=NULL WHERE id=?",id);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->templates().copy(reader,id,request,key()));
+        jdbc.update("UPDATE route_publications SET city_latitude=55.79,city_longitude=49.1,city_timezone='Europe/Moscow' WHERE id=?",id);
+        for(int n=0;n<5;n++) trip(reader);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->templates().copy(reader,id,request,key()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM trip_publication_templates",Integer.class));
+    }
+
+    @Test
+    void concurrentCopiesCannotExceedActiveTripLimit() throws Exception {
+        enableCatalog();long author=user(),reader=user(),operator=catalogOperator(),original=publicTrip(author);
+        var id=approvedPublicRoute(author,original,operator,"Музеи");
+        var secondId=approvedPublicRoute(author,publicTrip(author),operator,"Парки");
+        for(int n=0;n<4;n++) trip(reader);
+        var barrier=new CyclicBarrier(2);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            java.util.function.Function<UUID,Callable<Boolean>> attempt=publicationId->()->{
+                barrier.await(10,TimeUnit.SECONDS);
+                try {templates().copy(reader,publicationId,copyRequest("Моя поездка"),key());return true;}
+                catch(ru.shturmanai.exception.ConflictException e) {return false;}
+            };
+            var first=pool.submit(attempt.apply(id));var second=pool.submit(attempt.apply(secondId));
+            assertNotEquals(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+        }
+        assertEquals(5,jdbc.queryForObject("SELECT count(*)::int FROM trips WHERE owner_id=?",Integer.class,reader));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM trip_publication_templates",Integer.class));
+    }
+
+    @Test
+    void adaptationRequiresCurrentVersionAndSelectedPlacesUsesFullQueueAndSurvivesWithdrawal() {
+        enableCatalog();long author=user(),reader=user(),operator=catalogOperator(),original=publicTrip(author);
+        var id=approvedPublicRoute(author,original,operator,"Музеи");
+        var copy=templates().copy(reader,id,copyRequest("Моя поездка"),key());
+        String place=templates().template(reader,copy.tripId()).days().getFirst().places().getFirst().dgisId();
+        assertThrows(BadRequestException.class,()->templates().adapt(reader,copy.tripId(),adaptRequest(copy.routeVersion(),List.of("foreign")),key()));
+        assertThrows(BadRequestException.class,()->templates().adapt(reader,copy.tripId(),adaptRequest(copy.routeVersion(),List.of()),key()));
+        assertThrows(RouteChangedException.class,()->templates().adapt(reader,copy.tripId(),adaptRequest(copy.routeVersion()+1,List.of(place)),key()));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->templates().adapt(author,copy.tripId(),adaptRequest(copy.routeVersion(),List.of(place)),key()));
+        publicRoutes().withdraw(author,original,id);catalogSetting("app.catalog.publication-enabled","false");
+        var request=adaptRequest(copy.routeVersion(),List.of(place));
+        String key=key();var job=templates().adapt(reader,copy.tripId(),request,key);
+        assertEquals(job.jobId(),templates().adapt(reader,copy.tripId(),request,key).jobId());
+        var payload=app.getBean(tools.jackson.databind.json.JsonMapper.class).readValue(
+                jobs.getOwned(reader,job.jobId()).getRequestPayload(),ru.shturmanai.ai.RouteGenerationRequest.class);
+        assertEquals(List.of(place),payload.constraints().requiredIds());
+        assertEquals(LocalDate.of(2027,6,1),payload.startDate());assertEquals(LocalDate.of(2027,6,3),payload.endDate());
+        assertEquals(LocalTime.of(12,0),payload.constraints().arrivalTime());
+        assertEquals(AiJobStatus.PENDING,jobs.getOwned(reader,job.jobId()).getStatus());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM ai_generation_jobs WHERE trip_id=?",Integer.class,copy.tripId()));
+    }
+
+    @Test
+    void adaptationCannotUseTemplateForChangedCity() {
+        enableCatalog();long author=user(),reader=user(),operator=catalogOperator(),original=publicTrip(author);
+        var id=approvedPublicRoute(author,original,operator,"Музеи");
+        var copy=templates().copy(reader,id,copyRequest("Моя поездка"),key());
+        String place=templates().template(reader,copy.tripId()).days().getFirst().places().getFirst().dgisId();
+        jdbc.update("UPDATE trips SET city='Самара',version=version+1 WHERE id=?",copy.tripId());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->templates().adapt(reader,copy.tripId(),
+                adaptRequest(routeVersion(copy.tripId()),List.of(place)),key()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM ai_generation_jobs WHERE trip_id=?",Integer.class,copy.tripId()));
+    }
+
+    @Test
+    void reportsArePrivateUniqueAndOnlyOperatorCanHidePublication() {
+        enableCatalog();long author=user(),reader=user(),other=user(),operator=catalogOperator(),original=publicTrip(author);
+        var id=approvedPublicRoute(author,original,operator,"Музеи");
+        var request=new ru.shturmanai.service.catalog.PublicationReportService.Request(
+                ru.shturmanai.service.catalog.PublicRoute.Reason.INACCURATE,"PRIVATE_REPORT_DETAIL");
+        var report=reports().submit(reader,id,request);
+        assertEquals(report,reports().submit(reader,id,request));
+        assertEquals(report,reports().own(reader,id));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->reports().own(author,id));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->reports().own(other,id));
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->reports().submit(author,id,request));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->reports().submit(reader,id,
+                new ru.shturmanai.service.catalog.PublicationReportService.Request(request.reason(),"Новый текст")));
+        var decision=ru.shturmanai.service.catalog.PublicationReportService.Decision.HIDE;
+        var open=ru.shturmanai.service.catalog.PublicationReportService.ReportStatus.OPEN;
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->reports().list(author,open,0,20));
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->reports().decide(author,report.id(),decision));
+        assertEquals(1,reports().list(operator,open,0,20).content().size());
+        assertFalse(app.getBean(tools.jackson.databind.json.JsonMapper.class).writeValueAsString(publicRoutes().detail(null,id)).contains("PRIVATE_REPORT_DETAIL"));
+        assertEquals(ru.shturmanai.service.catalog.PublicationReportService.ReportStatus.HIDDEN,reports().decide(operator,report.id(),decision).status());
+        assertEquals(reports().own(reader,id),reports().decide(operator,report.id(),decision));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->publicRoutes().detail(null,id));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->templates().copy(other,id,copyRequest("Копия"),key()));
+        publicRoutes().withdraw(author,original,id);
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->reports().own(reader,id));
+    }
+
+    @Test
+    void reportQuotaAndDismissalDoNotHidePublication() {
+        enableCatalog();catalogSetting("app.quotas.publication-reports-per-day","1");
+        long author=user(),reader=user(),operator=catalogOperator(),first=publicTrip(author),second=publicTrip(author);
+        var id=approvedPublicRoute(author,first,operator,"Первый");
+        var another=approvedPublicRoute(author,second,operator,"Второй");
+        var request=new ru.shturmanai.service.catalog.PublicationReportService.Request(
+                ru.shturmanai.service.catalog.PublicRoute.Reason.OTHER,null);
+        var report=reports().submit(reader,id,request);
+        assertEquals(report,reports().submit(reader,id,request));
+        assertThrows(QuotaExceededException.class,()->reports().submit(reader,another,request));
+        assertEquals(1,app.getBean(QuotaService.class).stateOf(reader,QuotaType.PUBLICATION_REPORT).usedDay());
+        var decision=ru.shturmanai.service.catalog.PublicationReportService.Decision.DISMISS;
+        assertEquals(ru.shturmanai.service.catalog.PublicationReportService.ReportStatus.DISMISSED,reports().decide(operator,report.id(),decision).status());
+        assertEquals(id,publicRoutes().detail(null,id).card().id());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->reports().decide(operator,report.id(),
+                ru.shturmanai.service.catalog.PublicationReportService.Decision.HIDE));
+    }
+
+    @Test
+    void reportRetriesConcurrentOnlyChargeOnce() throws Exception {
+        enableCatalog();long author=user(),reader=user(),operator=catalogOperator(),original=publicTrip(author);
+        var id=approvedPublicRoute(author,original,operator,"Музеи");
+        var request=new ru.shturmanai.service.catalog.PublicationReportService.Request(
+                ru.shturmanai.service.catalog.PublicRoute.Reason.RIGHTS,"Источник не подтверждён");
+        var barrier=new CyclicBarrier(2);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            Callable<ru.shturmanai.service.catalog.PublicationReportService.Report> attempt=()->{
+                barrier.await(10,TimeUnit.SECONDS);return reports().submit(reader,id,request);
+            };
+            var first=pool.submit(attempt);var second=pool.submit(attempt);
+            assertEquals(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+        }
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM route_publication_reports",Integer.class));
+        assertEquals(1,app.getBean(QuotaService.class).stateOf(reader,QuotaType.PUBLICATION_REPORT).usedDay());
     }
 
     private ru.shturmanai.service.BudgetOptimizationService optimization() {

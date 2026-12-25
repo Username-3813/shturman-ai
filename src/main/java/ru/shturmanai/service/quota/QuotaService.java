@@ -204,7 +204,7 @@ public class QuotaService {
     // ------------------------------------------------------------------
 
     private void consumeInternal(Long userId, QuotaType type, boolean reserveAllowed) {
-        if (type==QuotaType.PUBLICATION || type==QuotaType.PUBLICATION_SUBMISSION) {
+        if (type==QuotaType.PUBLICATION || type==QuotaType.PUBLICATION_SUBMISSION || type==QuotaType.PUBLICATION_REPORT) {
             LocalDate today=LocalDate.now(ZoneOffset.UTC);
             boolean monthly=type==QuotaType.PUBLICATION;
             LocalDate period=monthly?today.withDayOfMonth(1):today;
@@ -418,6 +418,7 @@ public class QuotaService {
             java.util.Map.entry("app.quotas.pdf-export-per-day", 10),
             java.util.Map.entry("app.quotas.publication-per-month", 5),
             java.util.Map.entry("app.quotas.publication-submissions-per-day", 5),
+            java.util.Map.entry("app.quotas.publication-reports-per-day", 5),
             java.util.Map.entry("app.quotas.reserve-chat-per-day", 10),
             java.util.Map.entry("app.quotas.reserve-rebuild-per-day", 2)
     );

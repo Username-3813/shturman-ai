@@ -45,6 +45,7 @@ public class QuotaExceededException extends RuntimeException {
             case PDF_EXPORT -> "Дневной лимит экспорта PDF исчерпан. Восстановление в " + reset + " UTC";
             case PUBLICATION -> "Месячный лимит публикаций исчерпан. Восстановление: " + resetAtUtc.atZone(ZoneOffset.UTC).toLocalDate();
             case PUBLICATION_SUBMISSION -> "Дневной лимит заявок на публикацию исчерпан";
+            case PUBLICATION_REPORT -> "Дневной лимит жалоб на публикации исчерпан";
         };
         return base;
     }
