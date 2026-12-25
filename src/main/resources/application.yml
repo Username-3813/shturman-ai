@@ -110,6 +110,12 @@ app:
   catalog:
     publication-enabled: false
 
+  # Изолированные публичные сценарии, без сохранения поездок или платных вызовов.
+  demo:
+    enabled: ${APP_DEMO_ENABLED:true}
+    ip-per-minute: ${APP_DEMO_IP_PER_MINUTE:60}
+    global-per-minute: ${APP_DEMO_GLOBAL_PER_MINUTE:600}
+
   # Раздельные квоты пользователей (ТЗ 5.0, раздел 0.9 и НФТ-046). Сутки UTC.
   # Значения можно переопределить в БД через OPS-панель (app_settings) без пересборки.
   quotas:

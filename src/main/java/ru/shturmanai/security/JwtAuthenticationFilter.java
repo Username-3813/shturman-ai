@@ -31,6 +31,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         this.sessions = sessions;
     }
 
+    /** Демо полностью публичное и не проверяет сессии даже при случайном Bearer. */
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return DemoAccessFilter.isDemoPath(request);
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,

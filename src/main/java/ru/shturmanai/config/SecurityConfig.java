@@ -13,6 +13,10 @@ import ru.shturmanai.repository.UserRepository;
 import ru.shturmanai.repository.RefreshTokenRepository;
 import ru.shturmanai.security.OpsAccessFilter;
 import ru.shturmanai.security.AuthCookies;
+import ru.shturmanai.security.DemoAccessFilter;
+import ru.shturmanai.security.DemoRateLimiter;
+import tools.jackson.databind.json.JsonMapper;
+import java.time.Clock;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
@@ -39,7 +43,11 @@ public class SecurityConfig {
                                                TotpService totpService,
                                                UserRepository users, RefreshTokenRepository sessions, ClientIpResolver ipResolver, AuthCookies authCookies,
                                                @Value("${app.ops.ip-allowlist:127.0.0.1/32}") String allowlist,
-                                               @Value("${app.ops.totp-required:true}") boolean totpRequired) throws Exception {
+                                               @Value("${app.ops.totp-required:true}") boolean totpRequired,
+                                               JsonMapper jsonMapper,
+                                               @Value("${app.demo.enabled:true}") boolean demoEnabled,
+                                               @Value("${app.demo.ip-per-minute:60}") int demoIpLimit,
+                                               @Value("${app.demo.global-per-minute:600}") int demoGlobalLimit) throws Exception {
     // Только внутри Spring Security, без второй регистрации в контейнере сервлетов.
     var opsAccessFilter = new OpsAccessFilter(totpService, users, allowlist, totpRequired, ipResolver);
     http
@@ -56,10 +64,12 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                     .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/auth/registration-config",
                             "/api/v1/auth/password/config", "/api/v1/share/{token}",
-                            "/api/v1/public-routes", "/api/v1/public-routes/{id}").permitAll()
+                            "/api/v1/public-routes", "/api/v1/public-routes/{id}",
+                            "/api/v1/demo/templates", "/api/v1/demo/templates/{id}").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/register",
                             "/api/v1/auth/refresh", "/api/v1/auth/logout",
-                            "/api/v1/auth/password/request", "/api/v1/auth/password/confirm").permitAll()
+                            "/api/v1/auth/password/request", "/api/v1/auth/password/confirm",
+                            "/api/v1/demo/action", "/api/v1/demo/chat").permitAll()
                     .requestMatchers("/api/v1/ops/**").hasAnyRole("OPS", "ADMIN")
                     .requestMatchers(
                         "/",
@@ -80,6 +90,8 @@ public class SecurityConfig {
                     .anyRequest().authenticated())
             .addFilterBefore(new JwtAuthenticationFilter(jwtService, users, sessions),
                     UsernamePasswordAuthenticationFilter.class)
+            .addFilterBefore(new DemoAccessFilter(demoEnabled,new DemoRateLimiter(demoIpLimit,demoGlobalLimit,Clock.systemUTC()),ipResolver,jsonMapper),
+                    JwtAuthenticationFilter.class)
             // OPS-контур (НФТ-007): allowlist IP + обязательный TOTP после JWT-фильтра
             .addFilterAfter(opsAccessFilter, UsernamePasswordAuthenticationFilter.class);
     return http.build();

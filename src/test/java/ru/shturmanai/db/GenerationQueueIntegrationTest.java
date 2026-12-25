@@ -1006,6 +1006,49 @@ class GenerationQueueIntegrationTest {
         }
     }
 
+    @Test
+    void anonymousDemoHttpIsSeparateFromRealTripsAndPaidOperations() throws Exception {
+        var mapper=app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var tables=List.of("users","trips","day_plans","route_points","chat_messages","expenses",
+                "ai_generation_jobs","usage_counters","provider_usage","idempotency_records");
+        var before=new LinkedHashMap<String,Integer>();
+        for(String table:tables) before.put(table,jdbc.queryForObject("SELECT count(*)::int FROM "+table,Integer.class));
+        try(var client=HttpClient.newHttpClient()) {
+            var catalog=http(client,"GET","/api/v1/demo/templates",null,null,null,null);
+            assertEquals(200,catalog.statusCode());
+            assertTrue(json(catalog.body()).path("demo").asBoolean());
+            assertTrue(json(catalog.body()).path("enabled").asBoolean());
+            assertEquals(5,json(catalog.body()).path("templates").size());
+            // Даже ошибочно переданный Bearer не связывает демо с настоящей сессией.
+            var route=http(client,"GET","/api/v1/demo/templates/moscow",null,null,null,"not-a-real-jwt");
+            assertEquals(200,route.statusCode());
+            assertTrue(route.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+            var view=json(route.body());
+            assertEquals(3,view.path("days").size());
+            var state=view.path("state");
+            var action=mapper.writeValueAsString(Map.of("state",state,"action","SET_BUDGET","budgetRub",100));
+            var changed=http(client,"POST","/api/v1/demo/action",action,null,null,null);
+            assertEquals(200,changed.statusCode());
+            var changedView=json(changed.body());
+            assertEquals(100,changedView.path("budget").path("limitRub").asInt());
+            assertTrue(changedView.path("budget").path("overBudget").asBoolean());
+            var chat=mapper.writeValueAsString(Map.of("state",changedView.path("state"),"message","Дождь на день 1"));
+            var answered=http(client,"POST","/api/v1/demo/chat",chat,null,null,null);
+            assertEquals(200,answered.statusCode());
+            assertEquals(1,json(answered.body()).path("view").path("rainPreview").path("dayNumber").asInt());
+            var foreign=mapper.writeValueAsString(Map.of("state",state,"action","REPLACE_POINT","pointId","demo-spb-d1-p1"));
+            assertEquals(400,http(client,"POST","/api/v1/demo/action",foreign,null,null,null).statusCode());
+            assertEquals(400,http(client,"POST","/api/v1/demo/chat","{}",null,null,null).statusCode());
+            assertEquals(413,http(client,"POST","/api/v1/demo/chat","x".repeat(17*1024),null,null,null).statusCode());
+            assertEquals(404,http(client,"GET","/api/v1/demo/templates/unknown",null,null,null,null).statusCode());
+            assertEquals(401,http(client,"GET","/api/v1/trips",null,null,null,null).statusCode());
+            assertEquals(401,http(client,"POST","/api/v1/trips",action,null,null,null).statusCode());
+            assertEquals(view.path("state"),json(http(client,"GET","/api/v1/demo/templates/moscow",null,null,null,null).body()).path("state"));
+        }
+        for(var entry:before.entrySet())
+            assertEquals(entry.getValue(),jdbc.queryForObject("SELECT count(*)::int FROM "+entry.getKey(),Integer.class),entry.getKey());
+    }
+
     private ru.shturmanai.service.catalog.PublicationTemplateService templates() {
         return app.getBean(ru.shturmanai.service.catalog.PublicationTemplateService.class);
     }
