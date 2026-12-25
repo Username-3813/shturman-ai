@@ -153,7 +153,7 @@ public class ServerRulesRouteBuilder {
             double distanceKm = haversineKm(request.latitude(), request.longitude(), place.latitude(), place.longitude());
             double proximityScore = maxDistance == 0 ? 1.0 : 1.0 - (distanceKm / maxDistance);
             double budgetScore = 0.5;   // цены у каталога нет: нейтральная оценка (0.4)
-            double groupScore = 0.5;    // состав группы: нейтральная оценка
+            double groupScore = request.groupInterests().score(place.name(),place.rubrics()); // только мягкое влияние голосов
             double diversityScore = 1.0;
             double seasonScore = 0.5;   // сезон: нейтральная оценка
 

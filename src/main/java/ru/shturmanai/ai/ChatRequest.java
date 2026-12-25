@@ -17,12 +17,19 @@ public record ChatRequest(
         String message,
         List<HistoryItem> history,
         List<Day> days,
-        TripSettings tripSettings
+        TripSettings tripSettings,
+        GroupTravelInterests.Hints groupInterests
 ) {
     public ChatRequest(Long tripId,String city,BigDecimal budget,int peopleCount,List<String> interests,
                        BigDecimal plannedExpenses,BigDecimal remaining,Long dayPlanId,String message,
                        List<HistoryItem> history,List<Day> days) {
-        this(tripId,city,budget,peopleCount,interests,plannedExpenses,remaining,dayPlanId,message,history,days,null);
+        this(tripId,city,budget,peopleCount,interests,plannedExpenses,remaining,dayPlanId,message,history,days,null,null);
+    }
+
+    public ChatRequest(Long tripId,String city,BigDecimal budget,int peopleCount,List<String> interests,
+                       BigDecimal plannedExpenses,BigDecimal remaining,Long dayPlanId,String message,
+                       List<HistoryItem> history,List<Day> days,TripSettings tripSettings) {
+        this(tripId,city,budget,peopleCount,interests,plannedExpenses,remaining,dayPlanId,message,history,days,tripSettings,null);
     }
 
     /** Актуальные условия поездки важнее сохранённых личных предпочтений. */

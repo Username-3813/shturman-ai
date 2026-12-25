@@ -29,12 +29,14 @@ class AiJobCatalogTest {
     private final SwitchService switches = mock(SwitchService.class);
     private final RouteGenerationRequest request = CatalogGenerationTest.request(null, 10);
     private final ru.shturmanai.service.TravelerProfileService profiles=mock(ru.shturmanai.service.TravelerProfileService.class);
+    private final ru.shturmanai.service.GroupInterestService groupInterests=mock(ru.shturmanai.service.GroupInterestService.class);
     private final AiJobRunner runner = new AiJobRunner(jobs, apply, ai, weather, catalog,
-            new ServerRulesRouteBuilder(), switches, true, json, 25,profiles);
+            new ServerRulesRouteBuilder(), switches, true, json, 25,profiles,groupInterests);
 
     @BeforeEach
     void claim() {
         when(switches.isEnabled(ServiceSwitch.Service.GENERATION)).thenReturn(true);
+        when(groupInterests.forPlanning(9L,request.tripId())).thenReturn(GroupTravelInterests.EMPTY);
         when(jobs.claimNext()).thenReturn(Optional.of(new AiJobService.ClaimedJob(1L,
                 json.writeValueAsString(request), 9L)));
     }
@@ -53,6 +55,24 @@ class AiJobCatalogTest {
         ordered.verify(apply).prepare(eq(1L), contains("\"dgisId\":\"b\""), any(),
                 argThat(places -> places.size() == 1 && places.getFirst().externalId().equals("b")));
         ordered.verify(apply).apply(eq(1L), contains("\"dgisId\":\"b\""), eq(SelectionMode.AI), isNull(), isNull());
+    }
+
+    @Test
+    void groupSearchAndSelectionUseCurrentAggregatedInterests() {
+        var group=GroupTravelInterests.aggregate(List.of(new GroupTravelInterests.Selection(
+                List.of(TravelerPreferences.Category.PARKS),List.of()).validated()));
+        when(groupInterests.forPlanning(9L,request.tripId())).thenReturn(group);
+        var a=CatalogGenerationTest.place("a","Музей","55.790000");
+        var b=CatalogGenerationTest.place("b","Парк","55.791000");
+        when(catalog.search(eq("музеи"),any(),any())).thenReturn(List.of(a));
+        when(catalog.search(eq("парки"),any(),any())).thenReturn(List.of(b));
+        when(ai.generateRoute(any(),anyList())).thenReturn(new RouteGenerationResult("{\"placeIds\":[\"b\"]}"));
+        runner.runNext();
+        verify(catalog).search(eq("парки"),any(),any());
+        verify(ai).generateRoute(argThat(r->r.groupInterests().equals(group)),
+                argThat(places->places.size()==2));
+        verify(apply).apply(eq(1L),contains("\"dgisId\":\"b\""),eq(SelectionMode.AI),isNull(),isNull());
+        verifyNoInteractions(profiles);
     }
 
     @Test

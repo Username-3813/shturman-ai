@@ -51,13 +51,16 @@ public class ChatStore {
     private final BudgetRecalculator budgetRecalculator;
     private final JsonMapper jsonMapper;
     private final ChatExpenseProposalStore expenseProposals;
+    private final TripAccessService access;
+    private final GroupInterestService groupInterests;
 
     public ChatStore(ChatMessageRepository chatMessageRepository,
                      DayPlanRepository dayPlanRepository,
                      RoutePointRepository routePointRepository,
                      TripRepository tripRepository,
                      BudgetRecalculator budgetRecalculator,
-                     JsonMapper jsonMapper, ChatExpenseProposalStore expenseProposals) {
+                     JsonMapper jsonMapper, ChatExpenseProposalStore expenseProposals,
+                     TripAccessService access,GroupInterestService groupInterests) {
         this.chatMessageRepository = chatMessageRepository;
         this.dayPlanRepository = dayPlanRepository;
         this.routePointRepository = routePointRepository;
@@ -65,10 +68,12 @@ public class ChatStore {
         this.budgetRecalculator = budgetRecalculator;
         this.jsonMapper = jsonMapper;
         this.expenseProposals = expenseProposals;
+        this.access=access;this.groupInterests=groupInterests;
     }
 
     @Transactional
     public ChatMessage saveUserMessage(Long userId, Long tripId, Long dayPlanId, String content) {
+        access.lockReadable(userId,tripId);
         if (dayPlanId != null && dayPlanRepository.findByIdAndTripId(dayPlanId, tripId).isEmpty()) {
             throw new NotFoundException("День не найден");
         }
@@ -108,6 +113,10 @@ public class ChatStore {
                 .map(m -> new ChatRequest.HistoryItem(m.getSenderType().name(), m.getContent()))
                 .toList();
 
+        // Контекст общего чата: только явно опубликованные групповые категории.
+        // Фактический расход не нуждается в такой информации.
+        var group=ru.shturmanai.ai.ChatExpenseIntent.mentionsExpense(message)?ru.shturmanai.ai.GroupTravelInterests.EMPTY:
+                groupInterests.forPlanning(trip.getOwnerId(),tripId);
         return new ChatRequest(
                 tripId,
                 trip.getCity(),
@@ -120,7 +129,7 @@ public class ChatStore {
                 message,
                 history,
                 chatDays,new ChatRequest.TripSettings(trip.getPace(),trip.getTransportPreference(),
-                trip.getMaxDailyWalkingKm(),trip.getArrivalTime(),trip.getDepartureTime()));
+                trip.getMaxDailyWalkingKm(),trip.getArrivalTime(),trip.getDepartureTime()),group.isEmpty()?null:group.hints());
     }
 
     /**

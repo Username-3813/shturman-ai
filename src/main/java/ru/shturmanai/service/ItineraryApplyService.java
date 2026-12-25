@@ -50,6 +50,7 @@ public class ItineraryApplyService {
     private final JsonMapper jsonMapper;
     private final AiJobService jobService;
     private final SwitchService switchService;
+    private final GroupInterestService groupInterests;
 
     public ItineraryApplyService(AiGenerationJobRepository jobRepository,
                                 TripRepository tripRepository,
@@ -60,7 +61,7 @@ public class ItineraryApplyService {
                                 BudgetRecalculator budgetRecalculator,
                                 JsonMapper jsonMapper,
                                 AiJobService jobService,
-                                SwitchService switchService) {
+                                SwitchService switchService,GroupInterestService groupInterests) {
         this.jobRepository = jobRepository;
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
@@ -71,6 +72,7 @@ public class ItineraryApplyService {
         this.jsonMapper = jsonMapper;
         this.jobService = jobService;
         this.switchService = switchService;
+        this.groupInterests=groupInterests;
     }
 
     public record PreparedRoute(AiRouteValidator.ValidatedRoute route,
@@ -266,7 +268,11 @@ public class ItineraryApplyService {
             fail(job, trip, "ROUTE_CHANGED: поездка изменилась во время перестроения");
             return;
         }
-        RouteGenerationRequest request = jsonMapper.readValue(job.getRequestPayload(), RouteGenerationRequest.class).withWeather(weather);
+        RouteGenerationRequest stored=jsonMapper.readValue(job.getRequestPayload(),RouteGenerationRequest.class).withWeather(weather);
+        // Для погодного подтверждения точные замены неизменны. Для обычного перестроения
+        // голоса перечитываются под блокировкой поездки; версия уже проверена.
+        RouteGenerationRequest request=stored.partial()!=null && stored.partial().approvedWeather()==null
+                ?stored.withGroupInterests(groupInterests.forPlanning(trip.getOwnerId(),tripId)):stored;
         if (job.getJobType() != ru.shturmanai.entity.JobType.PARTIAL || request.partial() == null
                 || request.partial().dayIds().isEmpty() || request.partial().dayIds().size() > 14
                 || !java.util.Objects.equals(request.tripId(), tripId)

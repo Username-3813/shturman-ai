@@ -17,9 +17,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.Set;
 import java.util.List;
 import ru.shturmanai.integration.weather.WeatherClient;
 import ru.shturmanai.integration.weather.WeatherForecast;
@@ -50,6 +48,7 @@ public class AiJobRunner {
     private final JsonMapper jsonMapper;
     private final double candidateRadiusKm;
     private final ru.shturmanai.service.TravelerProfileService travelerProfiles;
+    private final ru.shturmanai.service.GroupInterestService groupInterests;
 
     public AiJobRunner(AiJobService jobService,
                        ItineraryApplyService applyService,
@@ -60,7 +59,8 @@ public class AiJobRunner {
                        ru.shturmanai.service.SwitchService switchService,
                        @Value("${app.generation.server-rules-fallback:true}") boolean fallbackEnabled,
                        JsonMapper jsonMapper,
-                       @Value("${app.generation.candidate-radius-km:25}") double candidateRadiusKm, ru.shturmanai.service.TravelerProfileService travelerProfiles) {
+                       @Value("${app.generation.candidate-radius-km:25}") double candidateRadiusKm, ru.shturmanai.service.TravelerProfileService travelerProfiles,
+                       ru.shturmanai.service.GroupInterestService groupInterests) {
         this.jobService = jobService;
         this.applyService = applyService;
         this.aiClient = aiClient;
@@ -71,6 +71,7 @@ public class AiJobRunner {
         this.fallbackEnabled = fallbackEnabled;
         this.jsonMapper = jsonMapper;
         this.travelerProfiles=travelerProfiles;
+        this.groupInterests=groupInterests;
         this.candidateRadiusKm = Double.isFinite(candidateRadiusKm) ? Math.max(1, Math.min(50, candidateRadiusKm)) : 25;
     }
 
@@ -98,6 +99,8 @@ public class AiJobRunner {
                 return;
             }
             if (!fallbackEnabled) switchService.requireEnabled(ServiceSwitch.Service.AI);
+            request=request.withGroupInterests(groupInterests.forPlanning(claim.userId(),request.tripId()));
+            checkCurrent(jobId);
             List<CatalogPlace> candidates = findCandidates(jobId, claim.userId(), request);
             request = request.withWeather(fetchWeather(request));
             checkCurrent(jobId);
@@ -238,19 +241,6 @@ public class AiJobRunner {
 
     /** Фразы поиска по интересам поездки: текущий предел шесть фраз на задачу. */
     private List<String> queryPhrases(RouteGenerationRequest request) {
-        Set<String> phrases = new LinkedHashSet<>();
-        if (request.interests() != null) {
-            for (String interest : request.interests()) {
-                if (interest != null && !interest.isBlank()) {
-                    String phrase = interest.trim().toLowerCase(java.util.Locale.ROOT);
-                    phrases.add(phrase.substring(0, Math.min(phrase.length(), 100)));
-                }
-                if (phrases.size() >= 6) break;
-            }
-        }
-        if (phrases.isEmpty()) {
-            phrases.addAll(List.of("достопримечательности", "музеи", "парки"));
-        }
-        return List.copyOf(phrases);
+        return request.groupInterests().queryPhrases(request.interests());
     }
 }

@@ -608,6 +608,183 @@ class GenerationQueueIntegrationTest {
         assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM traveler_profiles WHERE user_id=?",Integer.class,owner));
     }
 
+    private ru.shturmanai.service.GroupInterestService groupInterests() {
+        return app.getBean(ru.shturmanai.service.GroupInterestService.class);
+    }
+    private ru.shturmanai.service.TripNotificationService tripNotifications() {
+        return app.getBean(ru.shturmanai.service.TripNotificationService.class);
+    }
+    private ru.shturmanai.service.TripAccessService tripAccess() {
+        return app.getBean(ru.shturmanai.service.TripAccessService.class);
+    }
+    private void joinTrip(long owner,long trip,long member) {
+        var access=tripAccess();
+        access.acceptInvitation(member,access.createInvitation(owner,trip).token());
+    }
+    private ru.shturmanai.dto.request.UpdateGroupInterestsRequest groupVote(UUID revision,
+            List<ru.shturmanai.ai.TravelerPreferences.Category> liked,
+            List<ru.shturmanai.ai.TravelerPreferences.Category> disliked) {
+        return new ru.shturmanai.dto.request.UpdateGroupInterestsRequest(revision,
+                new ru.shturmanai.ai.GroupTravelInterests.Selection(liked,disliked));
+    }
+
+    @Test
+    void groupVotesAreExplicitPrivateToMembershipAndVersioned() {
+        long owner=user(),member=user(),other=user(),stranger=user(),trip=trip(owner);
+        joinTrip(owner,trip,member);
+        joinTrip(owner,trip,other);
+        travelerProfiles().save(member,profileRequest(null,true,true));
+        var groups=groupInterests();
+        var nature=ru.shturmanai.ai.TravelerPreferences.Category.NATURE;
+        var museums=ru.shturmanai.ai.TravelerPreferences.Category.MUSEUMS;
+        assertTrue(groups.forPlanning(owner,trip).isEmpty());
+        assertFalse(groups.get(owner,trip).canEditOwn());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->groups.get(stranger,trip));
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->groups.save(owner,trip,groupVote(null,List.of(nature),List.of())));
+        long version=routeVersion(trip);
+        var first=groups.save(member,trip,groupVote(null,List.of(nature),List.of()));
+        assertTrue(first.canEditOwn());assertNotNull(first.own().revision());
+        assertTrue(routeVersion(trip)>version);
+        long afterFirst=routeVersion(trip);
+        var same=groups.save(member,trip,groupVote(first.own().revision(),List.of(nature),List.of()));
+        assertEquals(first.own().revision(),same.own().revision());
+        assertEquals(afterFirst,routeVersion(trip));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->groups.save(member,trip,groupVote(null,List.of(museums),List.of())));
+        var second=groups.save(other,trip,groupVote(null,List.of(museums),List.of(nature)));
+        assertNotEquals(first.own().revision(),second.own().revision());
+        var summary=groups.get(owner,trip);
+        assertNull(summary.own());
+        assertEquals(2,summary.group().contributors());
+        assertTrue(summary.group().categories().contains(new ru.shturmanai.ai.GroupTravelInterests.Tally(nature,1,1)));
+        assertTrue(summary.group().categories().contains(new ru.shturmanai.ai.GroupTravelInterests.Tally(museums,1,0)));
+        assertFalse(summary.group().categories().stream().anyMatch(t->t.category()==ru.shturmanai.ai.TravelerPreferences.Category.ACTIVE_RECREATION));
+        assertEquals(first.own().revision(),groups.get(member,trip).own().revision());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->groups.delete(member,trip,second.own().revision()));
+        groups.delete(member,trip,first.own().revision());
+        groups.delete(member,trip,first.own().revision());
+        assertNull(groups.get(member,trip).own());
+        assertEquals(1,groups.get(owner,trip).group().contributors());
+    }
+
+    @Test
+    void groupChangeInvalidatesJobsWithoutCopyingPreferencesIntoQueue() {
+        long owner=user(),member=user(),trip=trip(owner);
+        joinTrip(owner,trip,member);
+        var groups=groupInterests();
+        var first=groups.save(member,trip,groupVote(null,List.of(ru.shturmanai.ai.TravelerPreferences.Category.PARKS),List.of()));
+        var job=itinerary.startGeneration(owner,trip,new GenerateItineraryRequest(false,null,null),key());
+        String payload=jobs.getOwned(owner,job.jobId()).getRequestPayload();
+        assertFalse(payload.contains("groupInterests"));assertFalse(payload.contains("PARKS"));
+        var claim=jobs.claimNext().orElseThrow();
+        assertEquals(job.jobId(),claim.id());
+        jobs.requireCurrent(claim.id());
+        groups.save(member,trip,groupVote(first.own().revision(),List.of(ru.shturmanai.ai.TravelerPreferences.Category.NATURE),List.of()));
+        assertThrows(RouteChangedException.class,()->jobs.requireCurrent(claim.id()));
+        jobs.fail(claim.id(),"ROUTE_CHANGED");
+        assertEquals(AiJobStatus.FAILED,jobs.getOwned(owner,job.jobId()).getStatus());
+    }
+
+    @Test
+    void routeNotificationCoalescesTransactionAndNewEventCannotBeReadWithOldId() {
+        long owner=user(),member=user(),other=user(),stranger=user(),trip=trip(owner);
+        joinTrip(owner,trip,member);joinTrip(owner,trip,other);
+        var inbox=tripNotifications();
+        assertTrue(inbox.inbox(member,false,50).isEmpty());
+        long point=Objects.requireNonNull(tx.execute(status->{
+            long id=budgetPoint(trip);
+            var first=inbox.inbox(member,true,50).getFirst();
+            jdbc.update("UPDATE route_points SET name='Музей центра' WHERE id=?",id);
+            assertEquals(first.eventId(),inbox.inbox(member,true,50).getFirst().eventId());
+            return id;
+        }));
+        var a=inbox.inbox(member,true,50).getFirst();
+        var b=inbox.inbox(other,true,50).getFirst();
+        assertEquals(trip,a.tripId().longValue());
+        assertNotEquals(a.eventId(),b.eventId());
+        assertEquals("ROUTE_CHANGED",a.kind());assertNull(a.readAt());
+        assertEquals(1,inbox.inbox(member,false,50).size());
+        assertTrue(inbox.inbox(owner,false,50).isEmpty());
+        assertTrue(inbox.inbox(stranger,false,50).isEmpty());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->inbox.read(stranger,trip,a.eventId()));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->inbox.read(other,trip,a.eventId()));
+        inbox.read(member,trip,a.eventId());
+        var read=inbox.inbox(member,false,50).getFirst();
+        assertNotNull(read.readAt());
+        inbox.read(member,trip,a.eventId());
+        assertEquals(read.readAt(),inbox.inbox(member,false,50).getFirst().readAt());
+        assertTrue(inbox.inbox(member,true,50).isEmpty());
+        jdbc.update("UPDATE trips SET version=version+1 WHERE id=?",trip);
+        jdbc.update("UPDATE route_points SET updated_at=clock_timestamp() WHERE id=?",point);
+        assertEquals(a.eventId(),inbox.inbox(member,false,50).getFirst().eventId());
+        jdbc.update("UPDATE route_points SET name='Новый музей' WHERE id=?",point);
+        var newer=inbox.inbox(member,true,50).getFirst();
+        assertNotEquals(a.eventId(),newer.eventId());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->inbox.read(member,trip,a.eventId()));
+        assertTrue(inbox.inbox(other,true,50).size()==1);
+    }
+
+    @Test
+    void routeNotificationsRollBackWithChangesAndCascadeWhenTripDeleted() {
+        long owner=user(),member=user(),trip=trip(owner);
+        joinTrip(owner,trip,member);
+        long point=budgetPoint(trip);
+        var inbox=tripNotifications();
+        var prior=inbox.inbox(member,true,50).getFirst();
+        tx.executeWithoutResult(status->{
+            jdbc.update("UPDATE route_points SET name='Отмена' WHERE id=?",point);
+            status.setRollbackOnly();
+        });
+        assertEquals(prior.eventId(),inbox.inbox(member,true,50).getFirst().eventId());
+        jdbc.update("DELETE FROM day_plans WHERE trip_id=?",trip);
+        assertNotEquals(prior.eventId(),inbox.inbox(member,true,50).getFirst().eventId());
+        jdbc.update("DELETE FROM trips WHERE id=?",trip);
+        assertTrue(inbox.inbox(member,false,50).isEmpty());
+    }
+
+    @Test
+    void removedMembershipCannotReadChatVotesOrNotificationsAndRejoinStartsClean() {
+        long owner=user(),member=user(),trip=trip(owner);
+        joinTrip(owner,trip,member);
+        var groups=groupInterests();var inbox=tripNotifications();
+        var chat=app.getBean(ru.shturmanai.service.ChatStore.class);
+        var chatService=app.getBean(ru.shturmanai.service.ChatService.class);
+        groups.save(member,trip,groupVote(null,List.of(ru.shturmanai.ai.TravelerPreferences.Category.MUSEUMS),List.of()));
+        budgetPoint(trip);
+        var event=inbox.inbox(member,true,50).getFirst();
+        chat.saveUserMessage(member,trip,null,"Планируем музей");
+        assertEquals(1L,chatService.history(member,trip,0,10).getTotalElements());
+        var version=routeVersion(trip);
+        tripAccess().removeMember(owner,trip,member);
+        assertTrue(routeVersion(trip)>version);
+        assertTrue(groups.forPlanning(owner,trip).isEmpty());
+        assertTrue(inbox.inbox(member,false,50).isEmpty());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->groups.get(member,trip));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->inbox.read(member,trip,event.eventId()));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->chat.saveUserMessage(member,trip,null,"Поздно"));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->chatService.history(member,trip,0,10));
+        joinTrip(owner,trip,member);
+        assertNull(groups.get(member,trip).own());
+        assertTrue(inbox.inbox(member,false,50).isEmpty());
+        groups.save(member,trip,groupVote(null,List.of(ru.shturmanai.ai.TravelerPreferences.Category.NATURE),List.of()));
+        tripAccess().leaveGroup(member,trip);
+        assertTrue(groups.forPlanning(owner,trip).isEmpty());
+    }
+
+    @Test
+    void sharedChatUsesGroupAggregateOnlyForRelevantRequests() {
+        long owner=user(),member=user(),trip=trip(owner);
+        joinTrip(owner,trip,member);
+        groupInterests().save(member,trip,groupVote(null,List.of(ru.shturmanai.ai.TravelerPreferences.Category.PARKS),List.of()));
+        var chat=app.getBean(ru.shturmanai.service.ChatStore.class);
+        var msg=chat.saveUserMessage(member,trip,null,"Посоветуй прогулку");
+        var request=chat.buildRequest(trip,null,msg.getContent(),msg.getId());
+        assertEquals(1,request.groupInterests().contributors());
+        assertTrue(request.groupInterests().categories().contains(new ru.shturmanai.ai.GroupTravelInterests.Tally(
+                ru.shturmanai.ai.TravelerPreferences.Category.PARKS,1,0)));
+        var expense=chat.saveUserMessage(member,trip,null,"Потратил 600 ₽ на обед");
+        assertNull(chat.buildRequest(trip,null,expense.getContent(),expense.getId()).groupInterests());
+    }
+
     private ru.shturmanai.service.BudgetOptimizationService optimization() {
         return app.getBean(ru.shturmanai.service.BudgetOptimizationService.class);
     }
@@ -1423,7 +1600,7 @@ class GenerationQueueIntegrationTest {
         // Обычный worker, но mock-поставщики: любое повторное обращение обнаружится.
         new ru.shturmanai.ai.AiJobRunner(jobs,app.getBean(ItineraryApplyService.class),ai,weather,catalog,
                 app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class),app.getBean(ru.shturmanai.service.SwitchService.class),
-                true,app.getBean(tools.jackson.databind.json.JsonMapper.class),25,travelerProfiles()).runNext();
+                true,app.getBean(tools.jackson.databind.json.JsonMapper.class),25,travelerProfiles(),app.getBean(ru.shturmanai.service.GroupInterestService.class)).runNext();
         org.mockito.Mockito.verifyNoInteractions(weather,catalog,ai);
         assertEquals(AiJobStatus.SUCCEEDED,jobs.getOwned(owner,job.jobId()).getStatus());
         assertEquals("new-library",jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?",String.class,park));
@@ -1565,7 +1742,7 @@ class GenerationQueueIntegrationTest {
         org.mockito.Mockito.clearInvocations(weather,catalog);
         new ru.shturmanai.ai.AiJobRunner(jobs,app.getBean(ItineraryApplyService.class),ai,weather,catalog,
                 app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class),app.getBean(ru.shturmanai.service.SwitchService.class),
-                true,json,25,travelerProfiles()).runNext();
+                true,json,25,travelerProfiles(),app.getBean(ru.shturmanai.service.GroupInterestService.class)).runNext();
         org.mockito.Mockito.verifyNoInteractions(weather,catalog,ai);
         assertEquals(AiJobStatus.FAILED,jobs.getOwned(owner,job.jobId()).getStatus());
         assertEquals(oldFirst,pointSnapshot(first));
@@ -2186,7 +2363,7 @@ class GenerationQueueIntegrationTest {
         var ownerJwt = auth.login(new LoginRequest(email(owner), "OldPass123")).accessToken();
         var strangerJwt = auth.login(new LoginRequest(email(stranger), "OldPass123")).accessToken();
         String path = "/api/v1/trips/" + tripId;
-        String valid = "{\"title\":\"Changed\",\"version\":0}";
+        String valid = "{\"title\":\"Changed\",\"version\":" + routeVersion(tripId) + "}";
         try (var client = HttpClient.newHttpClient()) {
             assertEquals(200, http(client, "GET", path, null, null, null, memberJwt).statusCode());
             var visible = http(client, "GET", "/api/v1/trips", null, null, null, memberJwt);

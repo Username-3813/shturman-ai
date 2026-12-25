@@ -111,6 +111,7 @@ public class ChatService {
                 new IdempotencyService.TargetRequest(tripId, request), ChatExchangeResponse.class,
                 markExternalStarted -> {
                     switchService.requireEnabled(ru.shturmanai.entity.ServiceSwitch.Service.AI);
+                    accessService.lockReadable(userId,tripId);
                     // Квоты: личная + групповая одновременно (НФТ-046, 0.9)
                     quotaService.consumeChat(userId, tripId, accessService.isParticipant(tripId, userId));
                     ChatMessage userMessage = chatStore.saveUserMessage(userId, tripId,
@@ -123,6 +124,7 @@ public class ChatService {
                     ChatMessage aiMessage=chatStore.saveAiReply(tripId,request.dayPlanId(),userMessage.getId(),completion.response());
                     return new ChatExchangeResponse(toResponse(userMessage),toResponse(aiMessage),requested?completion.profileUsed():null);
                 });
+        accessService.readable(userId,tripId);
         // При повторе запроса история предложения могла измениться после подтверждения.
         if (result.replay() && result.value().aiMessage().metadata()!=null
                 && result.value().aiMessage().metadata().containsKey("expenseProposalId")) {

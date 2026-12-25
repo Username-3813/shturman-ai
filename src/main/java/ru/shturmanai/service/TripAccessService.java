@@ -80,6 +80,13 @@ public class TripAccessService {
         throw new NotFoundException("Поездка не найдена");
     }
 
+    /** Запись сообщения и смена членства сериализуются одной блокировкой trips. */
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Trip lockReadable(Long userId,Long tripId) {
+        tripRepository.findByIdForUpdate(tripId).orElseThrow(()->new NotFoundException("Поездка не найдена"));
+        return readable(userId,tripId);
+    }
+
     /** Мутация доступна только владельцу (0.7). Участник получает 403. */
     @Transactional(readOnly = true)
     public Trip editable(Long userId, Long tripId) {
@@ -121,6 +128,7 @@ public class TripAccessService {
      */
     @Transactional
     public CreatedInvitation createInvitation(Long ownerId, Long tripId) {
+        tripRepository.findByIdForUpdate(tripId).orElseThrow(()->new NotFoundException("Поездка не найдена"));
         Trip trip = editable(ownerId, tripId);
         if (1 + memberRepository.countByTripIdAndRole(tripId, TripMemberRole.PARTICIPANT) >= maxMembers()) {
             throw new BusinessRuleException(
@@ -182,6 +190,7 @@ public class TripAccessService {
         member.setRole(TripMemberRole.PARTICIPANT);
         member.setCreatedBy(invitation.getCreatedBy());
         memberRepository.save(member);
+        trip.touchRoute();
 
         auditService.record(userId, AuditEvent.ActorType.USER, "INVITATION_ACCEPTED",
                 "TRIP", tripId, Map.of("invitationId", String.valueOf(invitation.getId())));
@@ -210,14 +219,15 @@ public class TripAccessService {
     /** Владелец отзывает доступ участника. Выход или удаление прекращают доступ (0.7). */
     @Transactional
     public void removeMember(Long actorId, Long tripId, Long memberUserId) {
-        Trip trip = editable(actorId, tripId);
         tripRepository.findByIdForUpdate(tripId).orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        Trip trip = editable(actorId, tripId);
         if (trip.getOwnerId().equals(memberUserId)) {
             throw new BusinessRuleException("Владельца нельзя исключить из поездки");
         }
         memberRepository.findByTripIdAndUserId(tripId, memberUserId)
                 .orElseThrow(() -> new NotFoundException("Участник не найден"));
         memberRepository.deleteByTripIdAndUserId(tripId, memberUserId);
+        trip.touchRoute();
         auditService.record(actorId, AuditEvent.ActorType.USER, "MEMBER_REMOVED",
                 "TRIP", tripId, Map.of("memberUserId", memberUserId));
     }
@@ -234,6 +244,7 @@ public class TripAccessService {
             throw new NotFoundException("Вы не участник этой поездки");
         }
         memberRepository.deleteByTripIdAndUserId(tripId, userId);
+        trip.touchRoute();
         auditService.record(userId, AuditEvent.ActorType.USER, "MEMBER_LEFT",
                 "TRIP", tripId, Map.of());
     }
