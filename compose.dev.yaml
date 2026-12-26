@@ -58,6 +58,7 @@ services:
       AI_MAX_TOKENS: "2048"
       PROVIDER_BUDGET_ENABLED: "false"
       SMARTCAPTCHA_ENABLED: "false"
+      ACCOUNT_ERASURE_ENABLED: "true"
       VERIFICATION_MAIL_ENABLED: "false"
       AUTH_TRUSTED_PROXIES: ""
       DGIS_MAP_LIMIT_CONFIRMED: "false"

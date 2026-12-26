@@ -44,6 +44,8 @@ springdoc:
 
 app:
   public-base-url: ${PUBLIC_BASE_URL}
+  account-erasure:
+    enabled: ${ACCOUNT_ERASURE_ENABLED:false}
 
   geocoder:
     dgis-api-key: ${DGIS_API_KEY}

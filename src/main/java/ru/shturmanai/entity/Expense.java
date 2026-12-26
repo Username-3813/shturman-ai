@@ -60,7 +60,7 @@ public class Expense {
     @Column(nullable = false, length = 20)
     private ExpenseSource source = ExpenseSource.MANUAL;
 
-    @Column(name = "created_by", nullable = false, updatable = false)
+    @Column(name = "created_by", updatable = false)
     private Long createdBy;
 
     @Column(name = "created_at", nullable = false, updatable = false)

@@ -98,7 +98,7 @@ class GenerationQueueIntegrationTest {
                 "--app.ai.job-timeout-seconds=600", "--app.ai.chat-timeout-seconds=30",
                 "--app.generation.polling-enabled=false", "--app.generation.max-concurrent=2",
                 "--app.generation.max-waiting=2", "--app.generation.queue-timeout-seconds=300",
-                "--app.export.dir=" + exports.toAbsolutePath());
+                "--app.account-erasure.enabled=true", "--app.account-erasure.cleanup-initial-delay-ms=3600000", "--app.export.dir=" + exports.toAbsolutePath());
         jdbc = app.getBean(JdbcTemplate.class);
         itinerary = app.getBean(ItineraryService.class);
         jobs = app.getBean(AiJobService.class);
@@ -115,7 +115,7 @@ class GenerationQueueIntegrationTest {
 
     @BeforeEach
     void clear() {
-        jdbc.execute("TRUNCATE users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions, password_resets RESTART IDENTITY CASCADE");
+        jdbc.execute("TRUNCATE account_deletion_journal, account_erasure_files, users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions, password_resets RESTART IDENTITY CASCADE");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%' OR key LIKE 'app.weather.monitor-%'");
         jdbc.update("UPDATE service_switches SET enabled=(service<>'REGISTRATION')");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%' OR key LIKE 'app.quotas.partial-rebuild%' OR key='app.quotas.reserve-rebuild-per-day' OR key LIKE 'app.catalog.%' OR key LIKE 'app.quotas.publication%'");
@@ -2669,6 +2669,104 @@ class GenerationQueueIntegrationTest {
             filter.doFilter(request, new MockHttpServletResponse(), new MockFilterChain());
             return SecurityContextHolder.getContext().getAuthentication() != null;
         } finally { SecurityContextHolder.clearContext(); }
+    }
+
+    @Test
+    void accountErasureRequiresConfirmationAndPasswordAndInvalidatesSessions() throws Exception {
+        long owner=account(), member=account(), owned=trip(owner), other=trip(member);
+        var auth=app.getBean(AuthService.class);
+        var login=auth.login(new LoginRequest(email(owner),"OldPass123"));
+        var second=auth.login(new LoginRequest(email(owner),"OldPass123"));
+        var actor=app.getBean(JwtService.class).parseAccessToken(login.accessToken()).orElseThrow();
+        var service=app.getBean(ru.shturmanai.service.AccountErasureService.class);
+        var access=app.getBean(ru.shturmanai.service.TripAccessService.class);
+        access.acceptInvitation(member,access.createInvitation(owner,owned).token());
+        access.acceptInvitation(owner,access.createInvitation(member,other).token());
+        assertEquals(1,service.preview(actor).ownedTrips());
+        assertEquals(1,service.preview(actor).sharedOwnedTrips());
+        assertEquals(1,service.preview(actor).otherTrips());
+        assertThrows(ru.shturmanai.exception.BadRequestException.class,
+                ()->service.erase(actor,"OldPass123",false,true));
+        assertThrows(ru.shturmanai.exception.BadRequestException.class,
+                ()->service.erase(actor,"wrong",true,true));
+        assertTrue(acceptedAccess(login.accessToken()));
+        jdbc.update("""
+                INSERT INTO expenses(trip_id,category,amount,note,created_by,created_at,updated_at)
+                VALUES(?,'FOOD',123,'private note',?,NOW(),NOW())
+                """,other,owner);
+        jdbc.update("""
+                INSERT INTO chat_messages(trip_id,user_id,sender_type,content,created_at)
+                VALUES(?,?,'USER','private message',NOW()),(?,NULL,'AI','derived message',NOW()),
+                (?,?,'USER','other member message',NOW())
+                """,other,owner,other,other,member);
+        configureBudget(1000,1000);
+        new ProviderCallContext(owner,null).run(()->gate().execute(ProviderOperation.DGIS_PLACES,()->"ok"));
+        long charge=jdbc.queryForObject("SELECT sum(accounted_kopecks) FROM provider_usage",Long.class);
+        service.erase(actor,"OldPass123",true,true);
+        assertFalse(acceptedAccess(login.accessToken()));
+        assertFalse(acceptedAccess(second.accessToken()));
+        assertThrows(UnauthorizedException.class,()->auth.refresh(login.refreshToken()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM users WHERE id=?",Integer.class,owner));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM trips WHERE id=?",Integer.class,owned));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM trips WHERE id=?",Integer.class,other));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM trip_members WHERE user_id=?",Integer.class,owner));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM expenses WHERE trip_id=? AND amount=123 AND created_by IS NULL AND note IS NULL",Integer.class,other));
+        assertEquals(List.of("other member message"),jdbc.queryForList("SELECT content FROM chat_messages WHERE trip_id=?",String.class,other));
+        assertEquals(charge,jdbc.queryForObject("SELECT sum(accounted_kopecks) FROM provider_usage WHERE user_id=0",Long.class));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM account_deletion_journal WHERE account_id=?",Integer.class,owner));
+    }
+
+    @Test
+    void erasureReplayUsesStableIdentityAndIsIdempotent() {
+        long account=user();
+        UUID identity=jdbc.queryForObject("SELECT account_identity FROM users WHERE id=?",UUID.class,account);
+        UUID event=UUID.randomUUID();
+        var time=java.time.OffsetDateTime.parse("2026-12-26T12:00:00Z");
+        assertTrue(jdbc.queryForObject("SELECT erase_account(?,?,?,?,true)",Boolean.class,identity,account,event,time));
+        assertFalse(jdbc.queryForObject("SELECT erase_account(?,?,?,?,true)",Boolean.class,identity,account,event,time));
+        jdbc.update("INSERT INTO users(id,email,password_hash,full_name,created_at,updated_at) VALUES(?,'distinct@test.example','hash','Other',NOW(),NOW())",account);
+        assertFalse(jdbc.queryForObject("SELECT erase_account(?,?,?,?,true)",Boolean.class,identity,account,event,time));
+        assertEquals("distinct@test.example",jdbc.queryForObject("SELECT email FROM users WHERE id=?",String.class,account));
+        assertFalse(jdbc.queryForObject("SELECT erase_account(?,?,?,?,true)",Boolean.class,UUID.randomUUID(),account,UUID.randomUUID(),time));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM users WHERE id=?",Integer.class,account));
+    }
+
+    @Test
+    void accountErasureQueuesPdfDeletionAndRetriesAfterPendingExport() throws Exception {
+        long owner=account(), owned=trip(owner);
+        var login=app.getBean(AuthService.class).login(new LoginRequest(email(owner),"OldPass123"));
+        var actor=app.getBean(JwtService.class).parseAccessToken(login.accessToken()).orElseThrow();
+        var service=app.getBean(ru.shturmanai.service.AccountErasureService.class);
+        var file=app.getBean(ru.shturmanai.service.ExportStore.class).createPending(owner,owned);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,
+                ()->service.erase(actor,"OldPass123",true,true));
+        assertTrue(acceptedAccess(login.accessToken()));
+        Path path=exports.resolve("export_"+owned+"_"+file.getId()+".pdf");
+        Files.writeString(path,"test pdf");
+        try {
+            app.getBean(ru.shturmanai.service.ExportStore.class).markReady(file.getId(),path.toString());
+            service.erase(actor,"OldPass123",true,true);
+            app.getBean(ru.shturmanai.service.AccountErasureFileCleanup.class).cleanup();
+            assertFalse(Files.exists(path));
+            assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM account_erasure_files",Integer.class));
+        } finally { Files.deleteIfExists(path); }
+    }
+
+    @Test
+    void accountErasureHttpRequiresBearerAndClearsRefreshCookie() throws Exception {
+        long owner=account();
+        var login=app.getBean(AuthService.class).login(new LoginRequest(email(owner),"OldPass123"));
+        try(var client=HttpClient.newHttpClient()) {
+            String path="/api/v1/users/me";
+            assertEquals(401,http(client,"GET",path+"/deletion-preview",null,null,null,null).statusCode());
+            assertEquals(200,http(client,"GET",path+"/deletion-preview",null,null,null,login.accessToken()).statusCode());
+            String body="{\"currentPassword\":\"OldPass123\",\"confirm\":true,\"deleteOwnedTrips\":true}";
+            var response=http(client,"POST",path+"/deletion",body,null,null,login.accessToken());
+            assertEquals(204,response.statusCode());
+            assertTrue(response.headers().allValues("Set-Cookie").stream()
+                    .anyMatch(value->value.contains("shturman-dev-refresh=")&&value.contains("Max-Age=0")));
+            assertEquals(401,http(client,"GET",path,null,null,null,login.accessToken()).statusCode());
+        }
     }
 
     @Test

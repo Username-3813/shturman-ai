@@ -18,7 +18,8 @@ scripts/staging.sh status
 scripts/staging.sh smoke
 scripts/staging.sh account user|ops
 scripts/staging.sh backup FINGERPRINT_GPG
-scripts/staging.sh restore-check backups/staging/ИМЯ.dump.gpg
+scripts/staging.sh journal-backup FINGERPRINT_GPG
+scripts/staging.sh restore-check backups/staging/ИМЯ.dump.gpg backups/staging/ЖУРНАЛ.csv.gpg
 scripts/staging.sh stop
 HELP
 }
@@ -139,9 +140,27 @@ backup() {
     printf 'Зашифрованная копия создана. Скопируй её за пределы сервера.\n'
 }
 
+journal_backup() {
+    [[ $# == 1 && "$1" =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$ ]] || die "Укажи проверенный отпечаток ключа GPG"
+    need gpg; need sha256sum
+    local recipient=$1 dir="$root/backups/staging" temp final cleanup_command
+    gpg --batch --list-keys "$recipient" >/dev/null 2>&1 || die "Публичный ключ GPG не найден"
+    mkdir -p -- "$dir"; chmod 700 "$dir"
+    temp=$(mktemp "$dir/.journal.XXXXXXXX")
+    printf -v cleanup_command 'rm -f -- %q' "$temp"
+    trap "$cleanup_command" EXIT
+    sql -c "COPY (SELECT account_identity,account_id,event_id,deleted_at FROM account_deletion_journal ORDER BY deleted_at,event_id) TO STDOUT WITH CSV HEADER" \
+        | gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$temp"
+    [[ -s "$temp" ]] || die "Пустой файл журнала"
+    final="$dir/erasure-$(date -u +%Y%m%dT%H%M%SZ)-${temp##*.}.csv.gpg"
+    mv -- "$temp" "$final"; trap - EXIT
+    sha256sum -- "$final"
+    printf 'Журнал зашифрован. Сохрани файл и контрольную сумму отдельно от резервной копии.\n'
+}
+
 restore_check() {
-    [[ $# == 1 && -f "$1" && "$1" == *.dump.gpg ]] || die "Укажи файл .dump.gpg"
-    need gpg; need openssl
+    [[ $# == 2 && -f "$1" && "$1" == *.dump.gpg && -f "$2" && "$2" == *.csv.gpg ]] || die "Укажи .dump.gpg и актуальный проверенный журнал .csv.gpg"
+    need gpg; need openssl; need python3
     local file=$1 name="shturman-staging-restore-$(openssl rand -hex 8)" i ready=false expected actual cleanup_command
     # Новый контейнер без сетей, опубликованных портов и постоянных томов.
     POSTGRES_PASSWORD=$(openssl rand -hex 32) docker run -d --rm --name "$name" --network none \
@@ -159,6 +178,8 @@ restore_check() {
     actual=$(docker exec "$name" psql --no-psqlrc -v ON_ERROR_STOP=1 -Atq -U postgres -d shturman_restore -c "SELECT count(*) FROM flyway_schema_history WHERE success AND version IS NOT NULL")
     [[ "$actual" -eq "$expected" ]] || die "Число миграций копии ($actual) не совпадает с текущим кодом ($expected)"
     [[ "$(docker exec "$name" psql --no-psqlrc -v ON_ERROR_STOP=1 -Atq -U postgres -d shturman_restore -c 'SELECT count(*) FROM flyway_schema_history WHERE NOT success')" == 0 ]] || die "В копии есть неуспешная миграция"
+    python3 scripts/account-erasure-replay.py "$2" \
+        | docker exec -i "$name" psql --no-psqlrc -v ON_ERROR_STOP=1 -q -U postgres -d shturman_restore >/dev/null
     docker exec "$name" psql --no-psqlrc -v ON_ERROR_STOP=1 -U postgres -d shturman_restore -c 'SELECT (SELECT count(*) FROM users) AS accounts, (SELECT count(*) FROM trips) AS trips, (SELECT count(*) FROM provider_usage) AS provider_entries'
     printf 'Проверка восстановления завершена. Рабочая БД не изменялась.\n'
     docker rm -f "$name" >/dev/null
@@ -169,7 +190,7 @@ action=${1:-help}; [[ $# -eq 0 ]] || shift
 case "$action" in
     init) init "$@" ;;
     help|-h|--help) usage ;;
-    up|status|smoke|account|backup|restore-check|stop)
+    up|status|smoke|account|backup|journal-backup|restore-check|stop)
         validate
         case "$action" in
             up) dc up --build -d --wait --wait-timeout 240 ;;
@@ -177,6 +198,7 @@ case "$action" in
             smoke) smoke ;;
             account) account "$@" ;;
             backup) backup "$@" ;;
+            journal-backup) journal_backup "$@" ;;
             restore-check) restore_check "$@" ;;
             stop) dc stop ;;
         esac ;;

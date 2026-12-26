@@ -69,6 +69,14 @@ public class RateLimitService {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void checkAccountDeletion(String ip, long userId) {
+        lock.acquire();
+        var now = now();
+        consume(now,List.of(sliding("DELETE_ACCOUNT_IP", hashes.subject("ip", ip), now, 3600, 10),
+                sliding("DELETE_ACCOUNT_USER", hashes.subject("user", Long.toString(userId)), now, 3600, 5)));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void checkPasswordResetRequest(String ip, String email) {
         lock.acquire();
         var now = now();
