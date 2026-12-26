@@ -1049,6 +1049,107 @@ class GenerationQueueIntegrationTest {
             assertEquals(entry.getValue(),jdbc.queryForObject("SELECT count(*)::int FROM "+entry.getKey(),Integer.class),entry.getKey());
     }
 
+    @Test
+    void opsSettingsVersionsRollbackAndAuditAreAtomic() {
+        long operator=catalogOperator();
+        var ops=app.getBean(ru.shturmanai.service.OpsService.class);
+        String key="app.provider-budget.operation.dgis-geocoder.month.money-kopecks";
+        var first=ops.setSetting(operator,key,"100","Начальный лимит",0L);
+        assertEquals(1L,first.getVersion());assertNotNull(first.getUpdatedAt());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->ops.setSetting(operator,key,"200","Устаревший запрос",0L));
+        var second=ops.setSetting(operator,key,"200","Новый лимит",1L);
+        assertEquals(2L,second.getVersion());
+        var restored=ops.rollback(operator,key,1,"Откат проверенного лимита",2L);
+        assertEquals(3L,restored.getVersion());assertEquals("100",restored.getValue());
+        assertEquals(3,ops.settingHistory(key).size());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM audit_events WHERE event_type='SETTING_ROLLED_BACK' AND entity_id=?",Integer.class,key));
+        assertEquals(3,jdbc.queryForObject("SELECT count(*)::int FROM app_settings_history WHERE key=?",Integer.class,key));
+        assertThrows(BadRequestException.class,()->ops.setSetting(operator,"app.jwt.secret","PRIVATE_SECRET","Причина",0L));
+        assertThrows(BadRequestException.class,()->ops.settingHistory("app.jwt.secret"));
+        assertFalse(ops.settingCatalog().stream().anyMatch(row->"app.jwt.secret".equals(row.get("key"))));
+    }
+
+    @Test
+    void concurrentOpsSettingWritesRejectStaleRevision() throws Exception {
+        long operator=catalogOperator();var ops=app.getBean(ru.shturmanai.service.OpsService.class);
+        String key="app.quotas.publication-per-month";
+        var barrier=new CyclicBarrier(2);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            java.util.function.Function<String,Callable<Boolean>> task=value->()-> {
+                barrier.await(10,TimeUnit.SECONDS);
+                try {ops.setSetting(operator,key,value,"Согласованный предел",0L);return true;}
+                catch(ru.shturmanai.exception.ConflictException ex) {return false;}
+            };
+            var one=pool.submit(task.apply("3"));var two=pool.submit(task.apply("4"));
+            assertNotEquals(one.get(15,TimeUnit.SECONDS),two.get(15,TimeUnit.SECONDS));
+        }
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM app_settings_history WHERE key=?",Integer.class,key));
+    }
+
+    @Test
+    void opsMissingAndChangedSwitchCannotBeAccidentallyEnabled() {
+        long operator=catalogOperator();var ops=app.getBean(ru.shturmanai.service.OpsService.class);
+        var service=ru.shturmanai.entity.ServiceSwitch.Service.AI;
+        long version=jdbc.queryForObject("SELECT version FROM service_switches WHERE service='AI'",Long.class);
+        assertThrows(BadRequestException.class,()->ops.setSwitch(operator,service,false,"",version));
+        var stopped=ops.setSwitch(operator,service,false,"Аварийная остановка",version);
+        assertFalse(stopped.isEnabled());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->ops.setSwitch(operator,service,true,"Устаревшее решение",version));
+        ops.setSwitch(operator,service,true,"Восстановлено",stopped.getVersion());
+    }
+
+    @Test
+    void opsOverviewAggregatesWindowQueueAndProviderLedgerWithoutPersonalData() {
+        long owner=user(),first=trip(owner),second=trip(owner),third=trip(owner);
+        var clock=LocalDateTime.now(ZoneOffset.UTC).minusMinutes(20);
+        jdbc.update("INSERT INTO ai_generation_jobs(trip_id,status,created_at) VALUES(?,'PENDING',?)",first,clock);
+        jdbc.update("INSERT INTO ai_generation_jobs(trip_id,status,created_at,started_at) VALUES(?,'RUNNING',?,?)",second,clock,clock.plusSeconds(10));
+        jdbc.update("""
+                INSERT INTO ai_generation_jobs(trip_id,status,created_at,started_at,finished_at,selection_mode,response_payload)
+                VALUES(?,'SUCCEEDED',?,?,?,'AI','PRIVATE_PROMPT')
+                """,third,clock,clock.plusSeconds(15),clock.plusSeconds(45));
+        jdbc.update("""
+                INSERT INTO provider_usage(id,provider,operation,user_id,status,bound_kopecks,accounted_kopecks,tariff_reference,created_at,updated_at)
+                VALUES(?,'DGIS','DGIS_PLACES',?,'PENDING_RECONCILIATION',100,100,'PRIVATE_TARIFF',NOW(),NOW())
+                """,UUID.randomUUID(),owner);
+        var overview=app.getBean(ru.shturmanai.service.OpsOverviewService.class).overview(1);
+        assertEquals(1L,overview.accounts().total());assertEquals(3L,overview.trips().total());
+        assertEquals(1L,overview.queue().pending());assertEquals(1L,overview.queue().running());
+        assertEquals(1L,overview.queue().overduePending());assertEquals(1L,overview.queue().overdueRunning());
+        assertTrue(overview.alerts().contains("QUEUE_OVERDUE"));assertTrue(overview.alerts().contains("QUEUE_POLLING_DISABLED"));
+        assertEquals(Long.valueOf(1),overview.jobs().finishedByStatus().get("SUCCEEDED"));
+        assertEquals(Double.valueOf(30),overview.jobs().meanExecutionSeconds());
+        assertEquals(Double.valueOf(15),overview.jobs().meanWaitSeconds());
+        assertEquals(1L,overview.unresolvedProviderCalls());
+        assertEquals(0,new java.math.BigDecimal("100").compareTo(overview.providerUsage().getFirst().accountedKopecks()));
+        String json=app.getBean(tools.jackson.databind.json.JsonMapper.class).writeValueAsString(overview);
+        assertFalse(json.contains("PRIVATE_PROMPT"));assertFalse(json.contains("PRIVATE_TARIFF"));
+    }
+
+    @Test
+    void opsMonitoringRequiresJwtRoleAndTotpButHealthIsPublic() throws Exception {
+        long regular=account(),operator=account();
+        String secret="JBSWY3DPEHPK3PXP";
+        jdbc.update("UPDATE users SET role='OPS',ops_totp_secret=? WHERE id=?",secret,operator);
+        var auth=app.getBean(AuthService.class);
+        String regularToken=auth.login(new LoginRequest(email(regular),"OldPass123")).accessToken();
+        String opsToken=auth.login(new LoginRequest(email(operator),"OldPass123")).accessToken();
+        try(var client=HttpClient.newHttpClient()) {
+            assertEquals(200,http(client,"GET","/api/live",null,null,null,null).statusCode());
+            assertEquals(200,http(client,"GET","/api/ping",null,null,null,null).statusCode());
+            assertEquals(401,http(client,"GET","/api/v1/ops/overview",null,null,null,null).statusCode());
+            assertEquals(403,http(client,"GET","/api/v1/ops/overview",null,null,null,regularToken).statusCode());
+            assertEquals(401,http(client,"GET","/api/v1/ops/overview",null,null,null,opsToken).statusCode());
+            assertEquals(403,http(client,"GET","/actuator/health",null,null,null,regularToken).statusCode());
+            String url="http://127.0.0.1:"+app.getEnvironment().getRequiredProperty("local.server.port")+"/api/v1/ops/overview?days=1";
+            String code=app.getBean(ru.shturmanai.security.TotpService.class).generate(secret,java.time.Instant.now().getEpochSecond()/30);
+            var request=HttpRequest.newBuilder(URI.create(url)).header("Authorization","Bearer "+opsToken).header("X-OPS-TOTP",code).GET().build();
+            var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,response.statusCode(),response.body());
+            assertEquals(1,json(response.body()).path("days").asInt());
+        }
+    }
+
     private ru.shturmanai.service.catalog.PublicationTemplateService templates() {
         return app.getBean(ru.shturmanai.service.catalog.PublicationTemplateService.class);
     }

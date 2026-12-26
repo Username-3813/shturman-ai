@@ -1,6 +1,10 @@
 package ru.shturmanai.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.http.CacheControl;
+import ru.shturmanai.exception.BadRequestException;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -67,7 +71,7 @@ public class OpsController {
     @Operation(summary = "Состояние аварийных выключателей",
             description = "Аварийная блокировка действует немедленно (не дольше 1 секунды)")
     public ResponseEntity<List<Map<String, Object>>> switches() {
-        return ResponseEntity.ok(opsService.allSwitches());
+        return noStore(opsService.allSwitches());
     }
 
     @PutMapping("/switches/{service}")
@@ -80,10 +84,12 @@ public class OpsController {
     public ResponseEntity<Map<String, Object>> setSwitch(
             @AuthenticationPrincipal AuthUser authUser,
             @PathVariable String service,
-            @RequestBody SwitchRequest request) {
-        ServiceSwitch.Service parsed = ServiceSwitch.Service.valueOf(service.trim().toUpperCase());
-        ServiceSwitch updated = opsService.setSwitch(authUser.id(), parsed, request.enabled(), request.reason());
-        return ResponseEntity.ok(Map.of(
+            @Valid @RequestBody SwitchRequest request) {
+        ServiceSwitch.Service parsed;
+        try {parsed=ServiceSwitch.Service.valueOf(service.trim().toUpperCase(java.util.Locale.ROOT));}
+        catch(IllegalArgumentException ex) {throw new BadRequestException("Неизвестный сервис");}
+        ServiceSwitch updated = opsService.setSwitch(authUser.id(),parsed,request.enabled(),request.reason(),request.expectedVersion());
+        return noStore(Map.of(
                 "service", updated.getService().name(),
                 "enabled", updated.isEnabled(),
                 "version", updated.getVersion(),
@@ -98,7 +104,7 @@ public class OpsController {
     @GetMapping("/settings")
     @Operation(summary = "Настройки приложения", description = "Настройки хранятся с версиями (ТЗ 5.0)")
     public ResponseEntity<List<Map<String, Object>>> settings() {
-        return ResponseEntity.ok(opsService.allSettings());
+        return noStore(opsService.allSettings());
     }
 
     @PutMapping("/settings/{key}")
@@ -107,9 +113,22 @@ public class OpsController {
     public ResponseEntity<Map<String, Object>> setSetting(
             @AuthenticationPrincipal AuthUser authUser,
             @PathVariable String key,
-            @RequestBody SettingRequest request) {
-        AppSetting updated = opsService.setSetting(authUser.id(), key, request.value(), request.reason());
-        return ResponseEntity.ok(Map.of(
+            @Valid @RequestBody SettingRequest request) {
+        AppSetting updated = opsService.setSetting(authUser.id(),key,request.value(),request.reason(),request.expectedVersion());
+        return settingResult(updated);
+    }
+
+    @GetMapping("/settings/catalog")
+    public ResponseEntity<List<Map<String,Object>>> settingCatalog() {return noStore(opsService.settingCatalog());}
+
+    @PutMapping("/settings/{key}/rollback")
+    public ResponseEntity<Map<String,Object>> rollback(@AuthenticationPrincipal AuthUser authUser,
+            @PathVariable String key,@Valid @RequestBody RollbackRequest request) {
+        return settingResult(opsService.rollback(authUser.id(),key,request.targetVersion(),request.reason(),request.expectedVersion()));
+    }
+
+    private static ResponseEntity<Map<String,Object>> settingResult(AppSetting updated) {
+        return noStore(Map.of(
                 "key", updated.getKey(),
                 "value", updated.getValue(),
                 "version", updated.getVersion(),
@@ -119,7 +138,7 @@ public class OpsController {
     @GetMapping("/settings/{key}/history")
     @Operation(summary = "История настройки", description = "Правки имеют автора, время, версию и механизм отката")
     public ResponseEntity<List<Map<String, Object>>> settingHistory(@PathVariable String key) {
-        return ResponseEntity.ok(opsService.settingHistory(key));
+        return noStore(opsService.settingHistory(key));
     }
 
     // ------------------------------------------------------------------
@@ -133,8 +152,8 @@ public class OpsController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
         Page<AuditEvent> events = auditRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(
-                Math.max(0, page), Math.min(200, Math.max(1, size)), Sort.by("createdAt").descending()));
-        return ResponseEntity.ok(PageResponse.from(events, AuditEntryResponse::from));
+                Math.min(1000,Math.max(0,page)), Math.min(200,Math.max(1,size)), Sort.by("createdAt","id").descending()));
+        return noStore(PageResponse.from(events, AuditEntryResponse::from));
     }
 
     @GetMapping("/stats")
@@ -145,15 +164,19 @@ public class OpsController {
         for (AiJobStatus status : AiJobStatus.values()) {
             byStatus.put(status.name(), jobRepository.countByStatus(status));
         }
-        return ResponseEntity.ok(Map.of(
+        return noStore(Map.of(
                 "jobsByStatus", byStatus,
                 "switches", opsService.allSwitches()));
     }
 
-    public record SwitchRequest(boolean enabled, String reason) {
-    }
-
-    public record SettingRequest(String value, String reason) {
+    public record SwitchRequest(@NotNull Boolean enabled,@NotBlank @Size(max=500) String reason,
+                                @NotNull @Min(0) Long expectedVersion) {}
+    public record SettingRequest(@NotBlank @Size(max=500) String value,@NotBlank @Size(max=500) String reason,
+                                 @NotNull @Min(0) Long expectedVersion) {}
+    public record RollbackRequest(@NotNull @Min(1) Long targetVersion,@NotBlank @Size(max=500) String reason,
+                                  @NotNull @Min(1) Long expectedVersion) {}
+    private static <T> ResponseEntity<T> noStore(T result) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
     public record AuditEntryResponse(

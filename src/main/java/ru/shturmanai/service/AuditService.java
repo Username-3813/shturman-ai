@@ -46,6 +46,17 @@ public class AuditService {
         }
     }
 
+    /** Для административной записи аудит обязателен и атомарен с изменением. */
+    @org.springframework.transaction.annotation.Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordRequired(Long actorId,AuditEvent.ActorType actorType,String eventType,
+            String entityType,Object entityId,Map<String,Object> metadata) {
+        AuditEvent event=new AuditEvent();
+        event.setActorId(actorId);event.setActorType(actorType);event.setEventType(eventType);
+        event.setEntityType(entityType);event.setEntityId(String.valueOf(entityId));
+        if(metadata!=null && !metadata.isEmpty()) event.setMetadata(jsonMapper.writeValueAsString(metadata));
+        auditRepository.saveAndFlush(event);
+    }
+
     /** Фиксирует системное событие (фоновые задачи, автоматические проверки). */
     public void recordSystem(String eventType, String entityType, Object entityId,
                              Map<String, Object> metadata) {

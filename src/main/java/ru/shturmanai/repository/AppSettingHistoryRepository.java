@@ -10,4 +10,8 @@ public interface AppSettingHistoryRepository extends JpaRepository<AppSettingHis
     List<AppSettingHistory> findByKeyOrderByChangedAtDesc(String key);
 
     List<AppSettingHistory> findFirst50ByKeyOrderByChangedAtDesc(String key);
+
+    List<AppSettingHistory> findFirst50ByKeyOrderByVersionDescIdDesc(String key);
+
+    List<AppSettingHistory> findByKeyAndVersion(String key,long version);
 }

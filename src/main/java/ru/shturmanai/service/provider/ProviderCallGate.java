@@ -17,6 +17,7 @@ import java.util.function.Supplier;
 public class ProviderCallGate {
     private static final Logger log = LoggerFactory.getLogger(ProviderCallGate.class);
     private final ProviderBudgetService budget;
+    private final ru.shturmanai.service.OpsRuntimeMetrics metrics;
 
     static { configureTransport(); }
 
@@ -28,7 +29,11 @@ public class ProviderCallGate {
         System.setProperty("jdk.httpclient.enableAllMethodRetry", "false");
     }
 
-    public ProviderCallGate(ProviderBudgetService budget) { this.budget = budget; }
+    public ProviderCallGate(ProviderBudgetService budget) {this(budget,null);}
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProviderCallGate(ProviderBudgetService budget,ru.shturmanai.service.OpsRuntimeMetrics metrics) {
+        this.budget=budget;this.metrics=metrics;
+    }
 
     public <T> T execute(ProviderOperation operation, Supplier<T> request) {
         return execute(operation, 0, 0, "", "", request);
@@ -40,8 +45,10 @@ public class ProviderCallGate {
         try {
             id = budget.begin(operation, ProviderCallContext.capture(), inputBytes, outputTokens, model, endpoint);
         } catch (ProviderBudgetException | AccountAccessException e) {
+            if(metrics!=null) metrics.denied(operation);
             throw e;
         } catch (RuntimeException e) {
+            if(metrics!=null) metrics.denied(operation);
             log.error("Резервирование внешнего обращения недоступно: {}", e.getClass().getSimpleName());
             throw ProviderBudgetException.unavailable();
         }
@@ -51,6 +58,7 @@ public class ProviderCallGate {
             received = true;
             return result;
         } finally {
+            if(metrics!=null) metrics.finished(operation,received);
             try {
                 budget.finish(id, received);
             } catch (RuntimeException e) {

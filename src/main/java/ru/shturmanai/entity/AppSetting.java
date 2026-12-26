@@ -45,6 +45,7 @@ public class AppSetting {
     @Column(length = 500)
     private String reason;
 
+    @jakarta.persistence.PrePersist
     @PreUpdate
     void onUpdate() {
         this.updatedAt = LocalDateTime.now(ZoneOffset.UTC);

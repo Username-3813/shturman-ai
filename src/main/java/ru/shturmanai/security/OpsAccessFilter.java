@@ -45,7 +45,9 @@ public class OpsAccessFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String uri = request.getRequestURI();
-        return uri == null || !uri.startsWith("/api/v1/ops");
+        if(uri==null) return true;
+        String path=uri.substring(request.getContextPath().length());
+        return !path.equals("/api/v1/ops") && !path.startsWith("/api/v1/ops/");
     }
 
     @Override

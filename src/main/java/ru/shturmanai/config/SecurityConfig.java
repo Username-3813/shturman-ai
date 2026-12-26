@@ -70,6 +70,7 @@ public class SecurityConfig {
                             "/api/v1/auth/refresh", "/api/v1/auth/logout",
                             "/api/v1/auth/password/request", "/api/v1/auth/password/confirm",
                             "/api/v1/demo/action", "/api/v1/demo/chat").permitAll()
+                    .requestMatchers("/actuator","/actuator/**").denyAll()
                     .requestMatchers("/api/v1/ops/**").hasAnyRole("OPS", "ADMIN")
                     .requestMatchers(
                         "/",
@@ -82,7 +83,7 @@ public class SecurityConfig {
                         "/manifest.json",
                         "/sw.js",
                         "/share/**",
-                        "/api/ping",
+                        "/api/ping","/api/live",
                         "/swagger-ui.html",
                         "/swagger-ui/**",
                         "/v3/api-docs/**",

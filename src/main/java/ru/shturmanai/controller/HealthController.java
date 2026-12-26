@@ -25,6 +25,12 @@ public class HealthController {
         this.applicationName = applicationName;
     }
 
+    /** Liveness: не проверяет БД и внешние API. */
+    @GetMapping("/live")
+    public ResponseEntity<Map<String,String>> live() {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(Map.of("status","ok"));
+    }
+
     @GetMapping("/ping")
     @Operation(
             summary = "Проверка работы сервиса",
@@ -33,12 +39,12 @@ public class HealthController {
     public ResponseEntity<Map<String, String>> ping() {
         try {
             jdbcTemplate.queryForObject("SELECT 1", Integer.class);
-            return ResponseEntity.ok(Map.of(
+            return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(Map.of(
                     "status", "ok",
                     "application", applicationName,
                     "database", "up"));
         } catch (Exception e) {
-            return ResponseEntity.status(503).body(Map.of(
+            return ResponseEntity.status(503).cacheControl(org.springframework.http.CacheControl.noStore()).body(Map.of(
                     "status", "error",
                     "application", applicationName,
                     "database", "down"));

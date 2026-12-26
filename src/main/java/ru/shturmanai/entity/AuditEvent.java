@@ -38,7 +38,7 @@ public class AuditEvent {
     @Column(name = "entity_type", nullable = false, length = 40)
     private String entityType;
 
-    @Column(name = "entity_id", nullable = false, length = 64)
+    @Column(name = "entity_id", nullable = false, length = 100)
     private String entityId;
 
     @Column(name = "correlation_id", length = 64)

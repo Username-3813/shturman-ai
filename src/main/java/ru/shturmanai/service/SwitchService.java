@@ -43,7 +43,7 @@ public class SwitchService {
         try {
             boolean enabled = switchRepository.findById(service)
                     .map(ServiceSwitch::isEnabled)
-                    .orElse(true);
+                    .orElse(false);
             cache.put(service, new CachedSwitch(enabled, now.plus(CACHE_TTL)));
             return enabled;
         } catch (Exception e) {
