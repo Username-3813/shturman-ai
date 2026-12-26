@@ -15,7 +15,8 @@ public class SmtpVerificationMailSender implements VerificationMailSender {
     private String config(String key) { return env.getProperty("app.auth.mail." + key, ""); }
 
     @Override public boolean ready() {
-        return env.getProperty("app.auth.mail.enabled", Boolean.class, false)
+        return ru.shturmanai.config.ExternalIntegrations.liveAllowed(env)
+                && env.getProperty("app.auth.mail.enabled", Boolean.class, false)
                 && !config("host").isBlank() && !config("username").isBlank()
                 && !config("password").isBlank() && !config("from").isBlank()
                 && !config("from").contains("\r") && !config("from").contains("\n");

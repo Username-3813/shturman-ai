@@ -4,6 +4,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
+import org.springframework.core.env.Environment;
+import ru.shturmanai.config.ExternalIntegrations;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -27,9 +29,9 @@ public class ConfigController {
     public ConfigController(@Value("${app.map.key:}") String mapApiKey,
                             @Value("${app.public-base-url:http://localhost:8080}") String publicBaseUrl,
                             @Value("${app.map.provider-limit-confirmed:false}") boolean limitConfirmed,
-                            @Value("${app.geocoder.dgis-api-key:}") String serverKey) {
+                            @Value("${app.geocoder.dgis-api-key:}") String serverKey, Environment environment) {
         String candidate = mapApiKey == null ? "" : mapApiKey.trim();
-        this.mapApiKey = limitConfirmed && !candidate.equals(serverKey.trim()) ? candidate : "";
+        this.mapApiKey = ExternalIntegrations.liveAllowed(environment) && limitConfirmed && !candidate.equals(serverKey.trim()) ? candidate : "";
         this.publicBaseUrl = publicBaseUrl;
     }
 

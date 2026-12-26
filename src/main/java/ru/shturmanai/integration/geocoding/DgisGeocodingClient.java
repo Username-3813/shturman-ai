@@ -83,13 +83,13 @@ public class DgisGeocodingClient implements GeocodingClient {
             if (result != null) addressCache.put(key, result);
             return result;
         } catch (Exception e) {
-            log.warn("Не удалось геокодировать адрес '{}': {}", trimmed, e.getMessage());
+            log.warn("Не удалось геокодировать адрес: {}", e.getClass().getSimpleName());
             return null;
         }
     }
 
     private String request(String query) {
-        log.info("Запрос к геокодеру 2ГИС: {}", query);
+        log.debug("Запрос к геокодеру 2ГИС");
         try {
             return callGate.execute(ProviderOperation.DGIS_GEOCODER, () -> restClient.get()
                     .uri(uriBuilder -> uriBuilder
@@ -157,7 +157,7 @@ public class DgisGeocodingClient implements GeocodingClient {
             JsonNode metaError = root.path("meta").path("error");
             if (!metaError.isMissingNode() && !metaError.isNull()) {
                 String type = metaError.path("type").asString("").toLowerCase(Locale.ROOT);
-                log.error("Геокодер 2ГИС вернул ошибку {}: {}", type, metaError.path("message").asString(""));
+                log.warn("Геокодер 2ГИС вернул ошибку в теле ответа");
                 if (type.contains("key") || type.contains("forbidden") || type.contains("auth")) {
                     throw new ExternalServiceException("Геокодер 2ГИС отклонил ключ API. Проверь DGIS_API_KEY");
                 }

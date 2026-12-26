@@ -1147,6 +1147,20 @@ class GenerationQueueIntegrationTest {
             var response=client.send(request,HttpResponse.BodyHandlers.ofString());
             assertEquals(200,response.statusCode(),response.body());
             assertEquals(1,json(response.body()).path("days").asInt());
+            String requestId=response.headers().firstValue("X-Request-ID").orElseThrow();
+            assertEquals(UUID.fromString(requestId).toString(),requestId);
+            String key="app.quotas.publication-per-month";
+            String mutationUrl=url.substring(0,url.indexOf("/overview"))+"/settings/"+key;
+            String freshCode=app.getBean(ru.shturmanai.security.TotpService.class).generate(secret,java.time.Instant.now().getEpochSecond()/30);
+            var change=HttpRequest.newBuilder(URI.create(mutationUrl))
+                    .header("Authorization","Bearer "+opsToken).header("X-OPS-TOTP",freshCode)
+                    .header("X-Request-ID","untrusted-value").header("Content-Type","application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString("{\"value\":\"4\",\"reason\":\"Staging test\",\"expectedVersion\":0}")).build();
+            var changed=client.send(change,HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,changed.statusCode(),changed.body());
+            String changeId=changed.headers().firstValue("X-Request-ID").orElseThrow();
+            assertNotEquals(requestId,changeId);assertNotEquals("untrusted-value",changeId);
+            assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM audit_events WHERE entity_id=? AND event_type='SETTING_CHANGED' AND correlation_id=?",Integer.class,key,changeId));
         }
     }
 

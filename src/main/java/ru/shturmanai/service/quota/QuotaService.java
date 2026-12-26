@@ -280,7 +280,7 @@ public class QuotaService {
                     UsageCounter.PeriodType.DAY.name(), LocalDate.now(ZoneOffset.UTC),
                     type.metric(), -1, Integer.MAX_VALUE);
         } catch (Exception e) {
-            log.error("Не удалось откатить суточное списание {}: {}", type, e.getMessage());
+            log.error("Не удалось откатить суточное списание {}: {}", type, e.getClass().getSimpleName());
         }
     }
 

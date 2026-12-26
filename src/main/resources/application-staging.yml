@@ -1,0 +1,42 @@
+# Staging: локальные данные, внешние интеграции жёстко закрыты в ExternalIntegrations.
+server:
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  datasource:
+    hikari:
+      connection-timeout: 5000
+      maximum-pool-size: 8
+  jpa:
+    properties:
+      hibernate:
+        format_sql: false
+  output:
+    ansi:
+      enabled: NEVER
+logging:
+  level:
+    root: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: "OFF"
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"
+    ru.shturmanai: INFO
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSS,UTC}Z %-5level [%thread] [%X{requestId:-none}] %logger{40} - %msg%n"
+app:
+  ops:
+    totp-required: true
+  provider-budget:
+    enabled: false
+  auth:
+    captcha:
+      enabled: false
+    mail:
+      enabled: false
+  map:
+    provider-limit-confirmed: false

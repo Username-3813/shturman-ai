@@ -1,0 +1,56 @@
+# Шаблон отдельного vhost. Замени STAGING_HOST_CHANGE_ME на проверенный поддомен
+# и укажи действительный TLS-сертификат. Не меняй конфигурации других проектов.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name STAGING_HOST_CHANGE_ME;
+    return 308 https://STAGING_HOST_CHANGE_ME$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name STAGING_HOST_CHANGE_ME;
+    ssl_certificate /etc/letsencrypt/live/STAGING_HOST_CHANGE_ME/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/STAGING_HOST_CHANGE_ME/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Закрыто по умолчанию для всех внешних IP. Добавь конкретные адреса тестировщиков.
+    allow 127.0.0.1;
+    allow ::1;
+    # allow 203.0.113.10/32; # только пример, не реальный адрес оператора
+    deny all;
+
+    client_max_body_size 256k;
+    client_header_timeout 10s;
+    client_body_timeout 15s;
+
+    # Не записываем URL с токенами приглашений, запросы и заголовки авторизации.
+    access_log off;
+    error_log /var/log/nginx/shturman-staging-error.log crit;
+    add_header Strict-Transport-Security "max-age=86400" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header X-Frame-Options DENY always;
+    add_header Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" always;
+
+    location = /actuator { return 404; }
+    location ^~ /actuator/ { return 404; }
+
+    location / {
+        proxy_pass http://127.0.0.1:18081;
+        proxy_http_version 1.1;
+        proxy_set_header Host STAGING_HOST_CHANGE_ME;
+        # Никаких клиентских forwarded-заголовков. Серверный IP передаём заново.
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Request-ID "";
+        proxy_set_header Connection "";
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 30s;
+        proxy_read_timeout 75s;
+        proxy_cache off;
+    }
+}

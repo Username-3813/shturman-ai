@@ -1,6 +1,8 @@
 package ru.shturmanai.service.provider;
 
 import org.springframework.stereotype.Component;
+import org.springframework.core.env.Environment;
+import ru.shturmanai.config.ExternalIntegrations;
 import ru.shturmanai.exception.BadRequestException;
 import ru.shturmanai.exception.ProviderBudgetException;
 import ru.shturmanai.service.SettingsService;
@@ -14,13 +16,17 @@ public class ProviderBudgetPolicy {
     public static final String PREFIX = "app.provider-budget.";
     private static final long MAX_VALUE = 1_000_000_000_000L;
     private final SettingsService settings;
+    private final Environment environment;
 
-    public ProviderBudgetPolicy(SettingsService settings) { this.settings = settings; }
+    public ProviderBudgetPolicy(SettingsService settings, Environment environment) {
+        this.settings = settings;
+        this.environment = environment;
+    }
 
     public record Ceiling(long money, long requests) { }
     public record Tariff(long boundKopecks, String reference) { }
 
-    public boolean globallyEnabled() { return "true".equalsIgnoreCase(text("enabled")); }
+    public boolean globallyEnabled() { return ExternalIntegrations.liveAllowed(environment) && "true".equalsIgnoreCase(text("enabled")); }
 
     public Tariff tariff(ProviderOperation operation, int inputBytes, int outputTokens, String model, String endpoint) {
         String key = "operation." + operation.key() + ".";

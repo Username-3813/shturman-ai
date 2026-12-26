@@ -126,7 +126,7 @@ public class DgisCatalogClient {
     }
 
     private String request(String query, BigDecimal lat, BigDecimal lon) {
-        log.info("Поиск мест 2ГИС: «{}» вокруг {},{}", query, lat.toPlainString(), lon.toPlainString());
+        log.debug("Запрос поиска мест к 2ГИС");
         try {
             return callGate.execute(ProviderOperation.DGIS_PLACES, () -> restClient.get()
                     .uri(uriBuilder -> uriBuilder
@@ -172,7 +172,7 @@ public class DgisCatalogClient {
             JsonNode metaError = root.path("meta").path("error");
             if (!metaError.isMissingNode() && !metaError.isNull()) {
                 String type = metaError.path("type").asString("").toLowerCase(Locale.ROOT);
-                log.error("Places API 2ГИС вернул ошибку {}: {}", type, metaError.path("message").asString(""));
+                log.warn("Places API 2ГИС вернул ошибку в теле ответа");
                 if (type.contains("key") || type.contains("forbidden") || type.contains("auth")) {
                     throw new ExternalServiceException("Поиск мест 2ГИС отклонил ключ API. Проверь DGIS_API_KEY");
                 }

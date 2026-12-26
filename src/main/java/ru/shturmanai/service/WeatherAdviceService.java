@@ -225,7 +225,7 @@ public class WeatherAdviceService {
                     trip.getCityLatitude(), trip.getCityLongitude(), trip.getStartDate(), trip.getEndDate());
             if (forecast != null && forecast.days() != null && !forecast.days().isEmpty()) return forecast;
         } catch (Exception e) {
-            log.info("Живой прогноз для совета поездки {}: {}", trip.getId(), e.getMessage());
+            log.info("Живой прогноз для совета поездки {} недоступен", trip.getId());
         }
         List<DayWeather> saved = dayWeatherRepository.findByTripIdOrderByDate(trip.getId());
         if (saved.isEmpty()) return null;

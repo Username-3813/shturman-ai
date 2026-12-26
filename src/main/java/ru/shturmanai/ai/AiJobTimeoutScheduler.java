@@ -23,7 +23,7 @@ public class AiJobTimeoutScheduler {
                     log.info("Истёк срок задачи генерации {}", job.getId());
                 }
             } catch (Exception e) {
-                log.error("Не удалось закрыть задачу генерации {}", job.getId(), e);
+                log.error("Не удалось закрыть задачу генерации {}: {}", job.getId(), e.getClass().getSimpleName());
             }
         }
     }

@@ -33,7 +33,7 @@ public class ExportRunner {
             exportStore.markReady(exportId, file.toString());
             log.info("Экспорт {} готов: {}", exportId, file);
         } catch (Exception e) {
-            log.error("Экспорт {} завершился ошибкой", exportId, e);
+            log.error("Экспорт {} завершился ошибкой: {}", exportId, e.getClass().getSimpleName());
             exportStore.markFailed(exportId);
         }
     }

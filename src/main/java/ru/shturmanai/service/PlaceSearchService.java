@@ -87,7 +87,7 @@ public class PlaceSearchService {
         }
         checkRateLimit(userId);
         List<CatalogPlace> found = catalogClient.search(trimmed, trip.getCityLatitude(), trip.getCityLongitude());
-        log.info("Поиск мест по поездке {}: «{}» → {} результатов", tripId, trimmed, found.size());
+        log.info("Поиск мест по поездке {}: {} результатов", tripId, found.size());
         return found.stream().map(PlaceResponse::from).toList();
     }
 

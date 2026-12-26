@@ -37,7 +37,7 @@ public class SettingsService {
             try {
                 return Integer.parseInt(row.get().getValue().trim());
             } catch (NumberFormatException e) {
-                log.warn("Настройка {} в БД не является числом: {}", key, row.get().getValue());
+                log.warn("Числовая настройка в БД некорректна");
             }
         }
         String fromConfig = environment.getProperty(key);
@@ -57,7 +57,7 @@ public class SettingsService {
             try {
                 return new BigDecimal(row.get().getValue().trim());
             } catch (NumberFormatException e) {
-                log.warn("Настройка {} в БД не является числом: {}", key, row.get().getValue());
+                log.warn("Числовая настройка в БД некорректна");
             }
         }
         String fromConfig = environment.getProperty(key);

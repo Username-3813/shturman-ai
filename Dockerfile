@@ -25,7 +25,7 @@ FROM eclipse-temurin:21-jre-jammy
 
 # tini — корректная обработка сигналов (SIGTERM для graceful shutdown Spring)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini \
+    && apt-get install -y --no-install-recommends tini curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

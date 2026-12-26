@@ -88,7 +88,7 @@ public class OpenAiCompatibleClient implements AiClient {
     @Override
     public RouteGenerationResult generateRoute(RouteGenerationRequest request,List<CatalogPlace> candidates,
                                                 TravelerPreferences.RouteHints hints) {
-        log.info("Генерация маршрута для поездки {} (город={})", request.tripId(), request.city());
+        log.info("Генерация маршрута для поездки {}", request.tripId());
         String text = callCompletion(routePromptBuilder.systemPrompt(),
                 routePromptBuilder.userPrompt(request, candidates,hints), "route:" + request.tripId());
         return new RouteGenerationResult(text);
@@ -106,14 +106,14 @@ public class OpenAiCompatibleClient implements AiClient {
                 chatPromptBuilder.userPrompt(request,preferences), "chat:" + request.tripId());
         try { return responseParser.parseChatResponse(text); }
         catch (AiResponseException e) {
-            log.warn("Чат: fallback to text. Причина: {}", e.getMessage());
+            log.warn("Чат: используется текстовый ответ вместо структурированного");
             return new ChatResponse(trunc(text.trim(), 4000), List.of());
         }
     }
 
     @Override
     public PackingListResult generatePackingList(PackingGenerationRequest request) {
-        log.info("Генерация чек-листа для поездки {} (город={})", request.tripId(), request.city());
+        log.info("Генерация чек-листа для поездки {}", request.tripId());
         String text = callCompletion(packingPromptBuilder.systemPrompt(),
                 packingPromptBuilder.userPrompt(request), "packing:" + request.tripId());
         return packingPromptBuilder.parse(text);
@@ -121,7 +121,7 @@ public class OpenAiCompatibleClient implements AiClient {
 
     @Override
     public WeatherAdviceResult generateWeatherAdvice(WeatherAdviceRequest request) {
-        log.info("Генерация совета по погоде для поездки {} (город={})", request.tripId(), request.city());
+        log.info("Генерация совета по погоде для поездки {}", request.tripId());
         String text = callCompletion(weatherAdvicePromptBuilder.systemPrompt(),
                 weatherAdvicePromptBuilder.userPrompt(request), "advice:" + request.tripId());
         return weatherAdvicePromptBuilder.parse(text);

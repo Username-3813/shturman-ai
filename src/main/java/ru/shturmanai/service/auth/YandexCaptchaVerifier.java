@@ -30,7 +30,8 @@ public class YandexCaptchaVerifier implements CaptchaVerifier {
     }
 
     @Override public boolean ready(CaptchaAction action) {
-        if (!env.getProperty("app.auth.captcha.enabled", Boolean.class, false)) return false;
+        if (!ru.shturmanai.config.ExternalIntegrations.liveAllowed(env)
+                || !env.getProperty("app.auth.captcha.enabled", Boolean.class, false)) return false;
         String secret = config(action, "secret"), site = config(action, "site-key"), host = config(action, "host");
         if (secret.isBlank() || site.isBlank() || secret.equals(site) || !host.matches("[A-Za-z0-9.-]+")) return false;
         for (CaptchaAction other : CaptchaAction.values()) {

@@ -1,0 +1,107 @@
+name: shturman-ai-staging
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    cpus: 0.75
+    mem_limit: 768m
+    shm_size: 128m
+    environment:
+      POSTGRES_DB: shturman_staging
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${STAGING_DB_ADMIN_PASSWORD:?Run scripts/staging.sh init}
+      STAGING_DB_APP_PASSWORD: ${STAGING_DB_APP_PASSWORD:?Run scripts/staging.sh init}
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --auth-host=scram-sha-256
+      TZ: UTC
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ./deploy/staging/postgres/10-app-user.sh:/docker-entrypoint-initdb.d/10-app-user.sh:ro
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "shturman_staging", "-d", "shturman_staging"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 15s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cpus: 1.5
+    mem_limit: 1400m
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SPRING_PROFILES_ACTIVE: staging
+      PORT: "8080"
+      PUBLIC_BASE_URL: ${STAGING_PUBLIC_BASE_URL:?Run scripts/staging.sh init}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: shturman_staging
+      DB_USERNAME: shturman_staging
+      DB_PASSWORD: ${STAGING_DB_APP_PASSWORD:?Run scripts/staging.sh init}
+      JWT_SECRET: ${STAGING_JWT_SECRET:?Run scripts/staging.sh init}
+      JWT_ACCESS_TTL_MINUTES: "15"
+      JWT_REFRESH_TTL_DAYS: "7"
+      JWT_REFRESH_ABSOLUTE_DAYS: "30"
+      DGIS_API_KEY: staging-disabled
+      DGIS_MAP_API_KEY: ""
+      DGIS_MAP_LIMIT_CONFIRMED: "false"
+      GEOCODER_CONNECT_TIMEOUT_SECONDS: "3"
+      GEOCODER_READ_TIMEOUT_SECONDS: "5"
+      WEATHER_CONNECT_TIMEOUT_SECONDS: "3"
+      WEATHER_READ_TIMEOUT_SECONDS: "5"
+      AI_BASE_URL: http://127.0.0.1:1/v1
+      AI_API_KEY: staging-disabled
+      AI_MODEL: staging-disabled
+      AI_TEMPERATURE: "0.2"
+      AI_MAX_TOKENS: "2048"
+      AI_CONNECT_TIMEOUT_SECONDS: "3"
+      AI_READ_TIMEOUT_SECONDS: "5"
+      AI_JOB_TIMEOUT_SECONDS: "600"
+      AI_CHAT_TIMEOUT_SECONDS: "30"
+      SMARTCAPTCHA_ENABLED: "false"
+      VERIFICATION_MAIL_ENABLED: "false"
+      PROVIDER_BUDGET_ENABLED: "false"
+      AUTH_TRUSTED_PROXIES: ${STAGING_TRUSTED_PROXY:-}
+      OPS_IP_ALLOWLIST: ${STAGING_OPS_ALLOWLIST:-}
+      EXPORT_DIR: /app/exports
+      APP_DEMO_ENABLED: "true"
+      JAVA_OPTS: "-Xmx768m -XX:+ExitOnOutOfMemoryError"
+      TZ: UTC
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - exports:/app/exports
+    ports:
+      - "127.0.0.1:18081:8080"
+    networks: [private, web]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "--max-time", "3", "--output", "/dev/null", "http://127.0.0.1:8080/api/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+networks:
+  private:
+    internal: true
+  web: {}
+
+volumes:
+  db: {}
+  exports: {}

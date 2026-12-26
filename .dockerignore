@@ -21,8 +21,14 @@ exports/
 # ВАЖНО: .env НИКОГДА не должен попадать в образ — секреты передаются только
 # через docker-compose env_file: в рантайме
 .env
-.env.local
-.env.*.local
+.env.*
+secrets/
+backups/
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
 
 # Готовый Dockerfile не нужен внутри образа
 Dockerfile

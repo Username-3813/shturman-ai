@@ -161,13 +161,13 @@ public class AiJobRunner {
         } catch (AiResponseException e) {
             jobService.fail(jobId, e.getMessage(), raw);
         } catch (ru.shturmanai.exception.RouteChangedException e) {
-            log.warn("Задача генерации {}: {}", jobId, e.getMessage());
+            log.warn("Задача генерации {}: {}", jobId, e.getClass().getSimpleName());
             jobService.fail(jobId, e.getMessage());
         } catch (ExternalServiceException e) {
-            log.warn("Задача генерации {}: внешний сервис недоступен: {}", jobId, e.getMessage());
+            log.warn("Задача генерации {}: внешний сервис недоступен", jobId);
             jobService.fail(jobId, e.getMessage());
         } catch (Exception e) {
-            log.error("Задача генерации {} завершилась ошибкой", jobId, e);
+            log.error("Задача генерации {} завершилась ошибкой: {}", jobId, e.getClass().getSimpleName());
             jobService.fail(jobId, "Внутренняя ошибка генерации маршрута", raw);
         }
     }

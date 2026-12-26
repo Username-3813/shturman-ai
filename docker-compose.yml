@@ -1,16 +1,16 @@
-# docker-compose.yml — Штурман AI: PostgreSQL 17 + Spring Boot app
+# docker-compose.yml — прежний локальный запуск. Для Staging используй compose.staging.yaml.
 #
 # Основная СУБД проекта — PostgreSQL (ТЗ 5.0, раздел 11.3, гейт G-07).
 #
 # Запуск:
 #   1. Заполни .env (скопируй .env.example и впиши ключи)
 #   2. docker compose up --build -d
-#   3. http://localhost:8080  •  http://localhost:8080/swagger-ui.html
+#   3. Проверка http://127.0.0.1:8080/api/ping. Swagger доступен в dev.
 #
 # Логи / остановка:
 #   docker compose logs -f app
 #   docker compose down                 # без удаления данных
-#   docker compose down -v              # с удалением тома PostgreSQL (СБРОС ДАННЫХ)
+#   Не используй docker compose down -v для рабочего окружения.
 
 services:
   postgres:
@@ -23,7 +23,7 @@ services:
       # кодировка и локаль — как требует ТЗ (раздел 22.1: сверка кодировок при переносе)
       POSTGRES_INITDB_ARGS: "--encoding=UTF8"
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -52,7 +52,7 @@ services:
       # экспорт PDF — расшаренный volume, чтобы файлы переживали перезапуск контейнера
       EXPORT_DIR: /app/exports
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - exports_data:/app/exports
 

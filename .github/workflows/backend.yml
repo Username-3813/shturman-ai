@@ -1,0 +1,45 @@
+name: Backend checks
+on:
+  push:
+    branches: [main, feature/v5.0]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Java and PostgreSQL integration tests
+        run: bash ./mvnw -B -ntp clean verify
+      - name: Validate operations scripts
+        run: |
+          bash -n scripts/staging.sh
+          sh -n deploy/staging/postgres/10-app-user.sh
+      - name: Compose configuration without production secrets
+        run: |
+          bash scripts/staging.sh init https://staging.example.invalid
+          docker compose --env-file .env.staging -f compose.staging.yaml config --quiet
+      - name: Staging runtime smoke test
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash scripts/staging.sh up
+          bash scripts/staging.sh smoke
+      - name: Stop temporary Staging
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: |
+          if [ -f .env.staging ]; then bash scripts/staging.sh stop; fi

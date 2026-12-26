@@ -127,7 +127,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ExternalServiceException.class)
     public ResponseEntity<ErrorResponse> handleExternalService(ExternalServiceException ex,
                                                                HttpServletRequest request) {
-        log.error("Внешний сервис недоступен: {}", ex.getMessage());
+        log.warn("Внешний сервис недоступен");
         return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, List.of());
     }
 
@@ -166,14 +166,14 @@ public class GlobalExceptionHandler {
             HttpStatus status = HttpStatus.valueOf(springError.getStatusCode().value());
             return build(status, "Запрос не может быть выполнен: " + status.getReasonPhrase(), request, List.of());
         }
-        log.error("Необработанная ошибка на {}", request.getRequestURI(), ex);
+        log.error("Необработанная ошибка HTTP: {}", ex.getClass().getSimpleName());
         return build(HttpStatus.INTERNAL_SERVER_ERROR, "Внутренняя ошибка сервера", request, List.of());
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ErrorResponse> handleDataIntegrity(DataIntegrityViolationException ex,
                                                             HttpServletRequest request) {
-        log.warn("Нарушение ограничения базы данных: {}", ex.getMostSpecificCause().getMessage());
+        log.warn("Нарушение ограничения базы данных");
         return build(HttpStatus.CONFLICT,
                 "Данные конфликтуют с уже существующими. Обнови страницу и повтори действие", request, List.of());
     }
@@ -181,7 +181,7 @@ public class GlobalExceptionHandler {
     private ResponseEntity<ErrorResponse> build(HttpStatus status, String message,
                                                 HttpServletRequest request, List<FieldErrorDetail> details) {
         if (status.is4xxClientError()) {
-            log.warn("{} {} -> {} {}", request.getMethod(), request.getRequestURI(), status.value(), message);
+            log.warn("HTTP-запрос отклонён: {}", status.value());
         }
         ErrorResponse body = new ErrorResponse(
                 Instant.now(),

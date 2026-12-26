@@ -173,7 +173,7 @@ public class PackingService {
                     trip.getCityLatitude(), trip.getCityLongitude(), trip.getStartDate(), trip.getEndDate());
             if (forecast != null && forecast.days() != null && !forecast.days().isEmpty()) return forecast;
         } catch (Exception e) {
-            log.info("Прогноз погоды для чек-листа поездки {}: {}", trip.getId(), e.getMessage());
+            log.info("Прогноз погоды для чек-листа поездки {} недоступен", trip.getId());
         }
         // Fallback: сохранённый снимок погоды из БД
         List<DayWeather> saved = dayWeatherRepository.findByTripIdOrderByDate(trip.getId());

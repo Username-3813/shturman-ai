@@ -186,6 +186,7 @@ public class OpsController {
             String eventType,
             String entityType,
             String entityId,
+            String correlationId,
             Instant createdAt
     ) {
         public static AuditEntryResponse from(AuditEvent event) {
@@ -196,6 +197,7 @@ public class OpsController {
                     event.getEventType(),
                     event.getEntityType(),
                     event.getEntityId(),
+                    event.getCorrelationId(),
                     event.getCreatedAt().toInstant(ZoneOffset.UTC));
         }
     }

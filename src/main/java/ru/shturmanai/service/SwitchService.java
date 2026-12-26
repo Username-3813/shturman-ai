@@ -47,7 +47,7 @@ public class SwitchService {
             cache.put(service, new CachedSwitch(enabled, now.plus(CACHE_TTL)));
             return enabled;
         } catch (Exception e) {
-            log.error("Не удалось прочитать выключатель {}: блокируем расходный вызов", service, e);
+            log.error("Не удалось прочитать выключатель {}: блокируем расходный вызов", service);
             cache.put(service, new CachedSwitch(false, now.plus(CACHE_TTL)));
             return false;
         }

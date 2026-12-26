@@ -111,7 +111,7 @@ public class OpenMeteoWeatherClient implements WeatherClient {
     }
 
     private String request(BigDecimal lat, BigDecimal lon, LocalDate start, LocalDate end, String timezone) {
-        log.info("Open-Meteo: lat={}, lon={}, {} .. {}", lat, lon, start, end);
+        log.debug("Запрос к Open-Meteo");
         try {
             return callGate.execute(ProviderOperation.WEATHER_FORECAST, () -> restClient.get()
                     .uri(uriBuilder -> {
@@ -146,7 +146,7 @@ public class OpenMeteoWeatherClient implements WeatherClient {
         }
 
         if (root.path("error").asBoolean(false)) {
-            log.error("Open-Meteo вернул ошибку: {}", root.path("reason").asString(""));
+            log.warn("Open-Meteo вернул ошибку в теле ответа");
             throw new ExternalServiceException("Сервис погоды временно недоступен");
         }
 

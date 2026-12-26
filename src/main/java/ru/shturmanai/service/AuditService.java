@@ -32,6 +32,7 @@ public class AuditService {
                        String entityType, Object entityId, Map<String, Object> metadata) {
         try {
             AuditEvent event = new AuditEvent();
+            event.setCorrelationId(org.slf4j.MDC.get(ru.shturmanai.security.RequestCorrelationFilter.MDC_KEY));
             event.setActorId(actorId);
             event.setActorType(actorType);
             event.setEventType(eventType);
@@ -42,7 +43,7 @@ public class AuditService {
             }
             auditRepository.save(event);
         } catch (Exception e) {
-            log.warn("Не удалось записать аудит-событие {}: {}", eventType, e.getMessage());
+            log.warn("Не удалось записать аудит-событие {}: {}", eventType, e.getClass().getSimpleName());
         }
     }
 
@@ -51,6 +52,7 @@ public class AuditService {
     public void recordRequired(Long actorId,AuditEvent.ActorType actorType,String eventType,
             String entityType,Object entityId,Map<String,Object> metadata) {
         AuditEvent event=new AuditEvent();
+        event.setCorrelationId(org.slf4j.MDC.get(ru.shturmanai.security.RequestCorrelationFilter.MDC_KEY));
         event.setActorId(actorId);event.setActorType(actorType);event.setEventType(eventType);
         event.setEntityType(entityType);event.setEntityId(String.valueOf(entityId));
         if(metadata!=null && !metadata.isEmpty()) event.setMetadata(jsonMapper.writeValueAsString(metadata));
