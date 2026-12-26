@@ -83,7 +83,7 @@ public final class PartialRoutePlanner {
             return visits;
         // Не трогаем некорректный день: он требует ручного исправления перед перестроением.
         if (!valid(request, date, visits)) return visits;
-        var ranked = planner.rank(candidates, request);
+        var ranked = planner.rank(candidates, request,date);
         for (int i = 0; i < ordered.size(); i++) {
             if (!replaceable(ordered, i, date, now) || (targets != null && !targets.contains(ordered.get(i).getId()))) continue;
             Visit old = visits.get(i);

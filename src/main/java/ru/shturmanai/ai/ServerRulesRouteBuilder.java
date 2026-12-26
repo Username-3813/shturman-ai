@@ -20,9 +20,9 @@ import java.util.Locale;
  *
  * Реализует правила:
  * <ul>
- *   <li>0.4 — взвешенная сумма нормированных признаков: интересы 30%, рейтинг 15%,
+ *   <li>0.4 — взвешенная сумма нормированных признаков (начальные веса): интересы 30%, рейтинг 15%,
  *       отзывы 10%, близость 15%, бюджет 10%, группа 10%, разнообразие 5%, сезон 5%;
- *       сглаживание рейтинга (n×r + k×m)/(n + k), k = 5; объект без рейтинга
+ *       сглаживание рейтинга (n×r + k×m)/(n + k), k задаётся профилем; объект без рейтинга
  *       остаётся кандидатом (V5-04);</li>
  *   <li>ГТ-048 — при равенстве: непокрытый интерес, рейтинг, ID по возрастанию;
  *       отсутствие рейтинга не исключает объект;</li>
@@ -47,18 +47,7 @@ public class ServerRulesRouteBuilder {
     private static final double WALK_SPEED_KMH = 4.0;
     private static final double CITY_SPEED_KMH = 20.0;
     private static final double DETOUR_COEFF = 1.3;
-    private static final int SMOOTHING_K = 5;
     private static final JsonMapper JSON = JsonMapper.builder().build();
-
-    // Веса 0.4 (стартовые значения; калибровка по ТЗ 0.4)
-    private static final double W_INTERESTS = 0.30;
-    private static final double W_RATING = 0.15;
-    private static final double W_REVIEWS = 0.10;
-    private static final double W_PROXIMITY = 0.15;
-    private static final double W_BUDGET = 0.10;
-    private static final double W_GROUP = 0.10;
-    private static final double W_DIVERSITY = 0.05;
-    private static final double W_SEASON = 0.05;
 
     /** Внутренний кандидат с рассчитанным весом. */
     public record ScoredPlace(CatalogPlace place, double score, int interestMatches) {
@@ -72,11 +61,10 @@ public class ServerRulesRouteBuilder {
         long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
         if (days < 1 || days > 14) throw new AiResponseException("INVALID_TRIP_DATES");
         PacePolicy policy = policy(request);
-        List<ScoredPlace> pool = new ArrayList<>(rank(
-                List.copyOf(CatalogCandidates.index(candidates).values()), request));
+        List<CatalogPlace> pool = new ArrayList<>(CatalogCandidates.index(candidates).values());
 
         var required = new java.util.HashSet<>(request.constraints().requiredIds());
-        var available = pool.stream().map(p -> p.place().externalId()).collect(java.util.stream.Collectors.toSet());
+        var available = pool.stream().map(CatalogPlace::externalId).collect(java.util.stream.Collectors.toSet());
         if (!available.containsAll(required)) throw new AiResponseException("REQUIRED_PLACE_NOT_FOUND: обязательное место недоступно");
         StringBuilder daysJson = new StringBuilder();
         List<String> warnings = new ArrayList<>();
@@ -101,7 +89,7 @@ public class ServerRulesRouteBuilder {
             }
             if (planned.isEmpty()) warnings.add("DAY_NOT_BUILT: день " + date + " оставлен свободным");
             if (dayIndex > 0) daysJson.append(',');
-            appendDay(daysJson, date, planned, mode);
+            appendDay(daysJson, date, planned, mode,request);
         }
 
         if (!required.isEmpty()) throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED: обязательные места не помещаются в маршрут");
@@ -127,63 +115,97 @@ public class ServerRulesRouteBuilder {
         return Math.min(minimum, policy(request).maxPointsPerDay());
     }
 
-    /** Ранжирование кандидатов по взвешенной сумме признаков (0.4, ГТ-048). */
+    /** Public deterministic ranking; missing provider fields have neutral scores, not invented facts. */
     public List<ScoredPlace> rank(List<CatalogPlace> candidates, RouteGenerationRequest request) {
-        List<String> interests = request.interests() == null ? List.of() : request.interests();
-        double maxReviews = candidates.stream()
-                .map(CatalogPlace::reviewsCount)
-                .filter(java.util.Objects::nonNull)
-                .mapToInt(Integer::intValue)
-                .max().orElse(0);
-        double maxDistance = candidates.stream()
-                .mapToDouble(p -> haversineKm(request.latitude(), request.longitude(), p.latitude(), p.longitude()))
-                .max().orElse(1.0);
+        return rank(candidates,request,request.startDate(),request.latitude(),request.longitude(),List.of());
+    }
 
-        double meanRating = candidates.stream().filter(p -> p.rating() != null)
-                .mapToDouble(p -> p.rating().doubleValue()).average().orElse(2.5);
-        List<ScoredPlace> scored = new ArrayList<>();
-        for (CatalogPlace place : candidates) {
-            int matches = interestMatches(place, interests);
-            double interestsScore = interests.isEmpty() ? 0.5
-                    : Math.min(1.0, (double) matches / Math.max(1, Math.min(3, interests.size())));
-            double ratingScore = smoothRating(place, meanRating);
-            double reviewsScore = place.reviewsCount() == null || maxReviews == 0
-                    ? 0.0
-                    : Math.min(1.0, Math.max(0, place.reviewsCount()) / maxReviews);
-            double distanceKm = haversineKm(request.latitude(), request.longitude(), place.latitude(), place.longitude());
-            double proximityScore = maxDistance == 0 ? 1.0 : 1.0 - (distanceKm / maxDistance);
-            double budgetScore = 0.5;   // цены у каталога нет: нейтральная оценка (0.4)
-            double groupScore = request.groupInterests().score(place.name(),place.rubrics()); // только мягкое влияние голосов
-            double diversityScore = 1.0;
-            double seasonScore = 0.5;   // сезон: нейтральная оценка
+    public List<ScoredPlace> rank(List<CatalogPlace> candidates, RouteGenerationRequest request, LocalDate date) {
+        return rank(candidates,request,date,request.latitude(),request.longitude(),List.of());
+    }
 
-            double total = W_INTERESTS * interestsScore
-                    + W_RATING * ratingScore
-                    + W_REVIEWS * reviewsScore
-                    + W_PROXIMITY * proximityScore
-                    + W_BUDGET * budgetScore
-                    + W_GROUP * groupScore
-                    + W_DIVERSITY * diversityScore
-                    + W_SEASON * seasonScore;
-            scored.add(new ScoredPlace(place, total, matches));
+    private List<ScoredPlace> rank(List<CatalogPlace> candidates,RouteGenerationRequest request,LocalDate date,
+                                   BigDecimal anchorLat,BigDecimal anchorLon,List<CatalogPlace> chosen) {
+        var parameters=request.plannerProfile().parameters();
+        var w=parameters.weights();
+        // Sort by stable ID before aggregates: the source order cannot change floating-point ties.
+        var valid=CatalogCandidates.index(candidates).values().stream()
+                .sorted(Comparator.comparing(CatalogPlace::externalId)).toList();
+        List<String> interests=request.interests()==null?List.of():request.interests().stream()
+                .filter(java.util.Objects::nonNull).map(this::normalize).filter(x->!x.isBlank()).distinct().toList();
+        var uncovered=interests.stream().filter(i->chosen.stream().noneMatch(p->interestMatches(p,List.of(i))>0)).toList();
+        int maxReviews=valid.stream().map(CatalogPlace::reviewsCount).filter(java.util.Objects::nonNull)
+                .mapToInt(Integer::intValue).max().orElse(0);
+        double maxDistance=valid.stream().mapToDouble(p->haversineKm(anchorLat,anchorLon,p.latitude(),p.longitude())).max().orElse(0);
+        double meanRating=valid.stream().filter(p->p.rating()!=null).mapToDouble(p->p.rating().doubleValue()).average().orElse(2.5);
+        var categories=chosen.stream().map(this::categoryKey).filter(x->!x.isEmpty()).collect(java.util.stream.Collectors.toSet());
+        List<ScoredPlace> scored=new ArrayList<>();
+        for(CatalogPlace place:valid) {
+            int matches=interestMatches(place,interests);
+            double interestScore=interests.isEmpty()?0.5:Math.min(1.0,(double)matches/Math.max(1,Math.min(3,interests.size())));
+            double ratingScore=smoothRating(place,meanRating,parameters.smoothingK());
+            double reviewsScore=reviewScore(place.reviewsCount(),maxReviews,parameters.reviewNormalization());
+            double distance=haversineKm(anchorLat,anchorLon,place.latitude(),place.longitude());
+            double proximityScore=maxDistance==0?1.0:1.0-distance/maxDistance;
+            // Catalogue contains neither confirmed admission prices nor a family-access guarantee.
+            double budgetScore=0.5;
+            double groupScore=request.groupInterests().score(place.name(),place.rubrics());
+            String category=categoryKey(place);
+            double diversityScore=category.isEmpty()?0.5:categories.contains(category)?0.0:1.0;
+            double seasonScore=weatherScore(request,date,place);
+            double total=(w.interests()*interestScore+w.rating()*ratingScore+w.reviews()*reviewsScore
+                    +w.proximity()*proximityScore+w.budget()*budgetScore+w.group()*groupScore
+                    +w.diversity()*diversityScore+w.season()*seasonScore)/100.0;
+            scored.add(new ScoredPlace(place,total,matches));
         }
-
-        // ГТ-048: при равенстве — больший доступный рейтинг, затем ID по возрастанию
-        Comparator<ScoredPlace> byRank = Comparator
-                .comparingDouble(ScoredPlace::score).reversed()
-                .thenComparing(s -> s.interestMatches(), Comparator.reverseOrder())
-                .thenComparing(s -> s.place().rating() == null ? BigDecimal.ZERO : s.place().rating(),
-                        Comparator.reverseOrder())
-                .thenComparing(s -> s.place().externalId() == null ? "" : s.place().externalId());
-        scored.sort(byRank);
+        scored.sort(Comparator.comparingDouble(ScoredPlace::score).reversed()
+                .thenComparing((ScoredPlace x)->interestMatches(x.place(),uncovered),Comparator.reverseOrder())
+                .thenComparing(ScoredPlace::interestMatches,Comparator.reverseOrder())
+                .thenComparing(x->!CatalogOpeningHours.known(x.place().openingHours(),date))
+                .thenComparingDouble(x->haversineKm(anchorLat,anchorLon,x.place().latitude(),x.place().longitude()))
+                .thenComparing(x->x.place().rating(),Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(x->x.place().externalId()));
         return scored;
     }
 
-    /** Сглаживание рейтинга: (n×r + k×m)/(n + k), m = средняя по набору (0.4). */
-    private double smoothRating(CatalogPlace place, double meanRating) {
-        if (place.rating() == null) return 0.5;
-        double n = place.reviewsCount() == null ? 0 : Math.max(0, place.reviewsCount());
-        return Math.max(0, Math.min(1.0, (n * place.rating().doubleValue() + SMOOTHING_K * meanRating) / (n + SMOOTHING_K) / 5.0));
+    private double smoothRating(CatalogPlace place,double meanRating,int k) {
+        if(place.rating()==null) return 0.5;
+        double n=place.reviewsCount()==null?0:Math.max(0,place.reviewsCount());
+        return (n*place.rating().doubleValue()+k*meanRating)/(n+k)/5.0;
+    }
+
+    private double reviewScore(Integer count,int maximum,PlannerProfile.ReviewNormalization normalization) {
+        if(count==null) return 0.5;
+        if(maximum<=0) return 0;
+        return normalization==PlannerProfile.ReviewNormalization.LOG_MAX
+                ?Math.log1p(count)/Math.log1p(maximum):(double)count/maximum;
+    }
+
+    private String categoryKey(CatalogPlace place) {
+        return place.rubrics().stream().map(this::normalize).sorted().findFirst().orElse("");
+    }
+
+    /** Soft preference only, never infer closure, safety or confirmed price from forecast. */
+    private double weatherScore(RouteGenerationRequest request,LocalDate date,CatalogPlace place) {
+        if(request.weather()==null || date==null) return 0.5;
+        var day=request.weather().days().stream().filter(d->date.equals(d.date())).findFirst().orElse(null);
+        if(day==null || day.precipitationProb()==null || day.precipitationProb()<70) return 0.5;
+        return switch(PlaceExposureClassifier.classify(place)) {
+            case INDOOR -> 0.8;
+            case OUTDOOR -> 0.2;
+            default -> 0.5;
+        };
+    }
+
+    /** A concise explanation uses only matching interests and verified catalogue fields. */
+    public String explanation(RouteGenerationRequest request,CatalogPlace place,SelectionMode mode) {
+        var parts=new ArrayList<String>();
+        parts.add(mode==SelectionMode.AI?"Выбрано ИИ из каталога 2ГИС, расписание составлено сервером":"Выбрано сервером из каталога 2ГИС");
+        if(request.constraints().requiredIds().contains(place.externalId())) parts.add("обязательное место");
+        if(request.interests()!=null && interestMatches(place,request.interests())>0) parts.add("соответствует интересам поездки");
+        if(place.rating()!=null) parts.add("рейтинг 2ГИС: "+place.rating().stripTrailingZeros().toPlainString());
+        if(place.reviewsCount()!=null) parts.add("отзывов: "+place.reviewsCount());
+        return String.join(". ",parts);
     }
 
     private int interestMatches(CatalogPlace place, List<String> interests) {
@@ -203,7 +225,7 @@ public class ServerRulesRouteBuilder {
     }
 
     /** Время считаем в минутах от полуночи: переход через полночь невозможен. */
-    private List<PlannedPoint> planDay(List<ScoredPlace> pool, PacePolicy policy,
+    private List<PlannedPoint> planDay(List<CatalogPlace> pool, PacePolicy policy,
                                        RouteGenerationRequest request, int target, LocalDate date, java.util.Set<String> required) {
         List<PlannedPoint> result = new ArrayList<>();
         int cursor = request.constraints().start(date, request.startDate());
@@ -216,13 +238,11 @@ public class ServerRulesRouteBuilder {
         while (result.size() < target && !pool.isEmpty()) {
             ScoredPlace chosen = null;
             TransportEstimate chosenTransport = null;
-            double chosenDistance = Double.POSITIVE_INFINITY;
             int chosenStart = 0;
             int chosenEnd = 0;
             double chosenWalkKm = 0;
-            int feasible = 0;
             // Приоритет обязательным местам; обычные кандидаты не занимают их слоты.
-            var ordered = new ArrayList<>(pool);
+            var ordered = rank(pool,request,date,prevLat,prevLon,result.stream().map(PlannedPoint::place).toList());
             ordered.sort(Comparator.comparing(p -> !required.contains(p.place().externalId())));
             for (ScoredPlace candidate : ordered) {
                 double distance = haversineKm(prevLat, prevLon, candidate.place().latitude(), candidate.place().longitude());
@@ -236,19 +256,13 @@ public class ServerRulesRouteBuilder {
                 start = CatalogOpeningHours.earliest(candidate.place().openingHours(), date, start, duration, dayEnd);
                 if (start < 0) continue;
                 int end = start + duration;
-                // Ближайший из первых 12 допустимых по весу; недопустимые остаются на другой день.
-                boolean mandatory = required.contains(candidate.place().externalId());
-                boolean chosenMandatory = chosen != null && required.contains(chosen.place().externalId());
-                if (chosen == null || (mandatory && !chosenMandatory)
-                        || (mandatory == chosenMandatory && distance < chosenDistance)) {
-                    chosen = candidate;
-                    chosenTransport = transport;
-                    chosenDistance = distance;
-                    chosenStart = start;
-                    chosenEnd = end;
-                    chosenWalkKm = walkKm;
-                }
-                if (++feasible >= 12) break;
+                // Highest-ranked feasible candidate, mandatory first. No nearest-only shortcut that hides weight changes.
+                chosen=candidate;
+                chosenTransport=transport;
+                chosenStart=start;
+                chosenEnd=end;
+                chosenWalkKm=walkKm;
+                break;
             }
             if (chosen == null) break;
             result.add(new PlannedPoint(chosen.place(), LocalTime.ofSecondOfDay(chosenStart * 60L),
@@ -257,7 +271,8 @@ public class ServerRulesRouteBuilder {
             walkingKm += chosenWalkKm;
             prevLat = chosen.place().latitude();
             prevLon = chosen.place().longitude();
-            pool.remove(chosen);
+            String selectedId=chosen.place().externalId();
+            pool.removeIf(p->p.externalId().equals(selectedId));
         }
         return result;
     }
@@ -329,7 +344,7 @@ public class ServerRulesRouteBuilder {
     // ------------------------------------------------------------------
 
     private void appendDay(StringBuilder sb, LocalDate date, List<PlannedPoint> planned,
-                           SelectionMode mode) {
+                           SelectionMode mode, RouteGenerationRequest request) {
         sb.append("{\"date\":\"").append(date).append("\",");
         sb.append("\"title\":\"День ").append(date).append("\",");
         sb.append("\"summary\":").append(quote(planned.isEmpty()
@@ -351,9 +366,7 @@ public class ServerRulesRouteBuilder {
             sb.append(",\"endTime\":\"").append(point.end()).append('"');
             sb.append(",\"durationMinutes\":").append(point.duration());
             // ГТ-065: цены без источника остаются неизвестными — стоимость не указываем
-            sb.append(",\"description\":").append(quote(mode == SelectionMode.AI
-                    ? "Выбрано ИИ из каталога 2ГИС, расписание составлено сервером"
-                    : "Выбрано сервером из каталога 2ГИС"));
+            sb.append(",\"description\":").append(quote(explanation(request,point.place(),mode)));
             if (i > 0) {
                 TransportEstimate t = point.transport();
                 sb.append(",\"transportFromPrevious\":{\"mode\":\"").append(t.mode())

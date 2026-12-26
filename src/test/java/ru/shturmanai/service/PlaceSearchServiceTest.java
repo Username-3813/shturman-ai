@@ -55,9 +55,11 @@ class PlaceSearchServiceTest {
 
     @BeforeEach
     void setUp() {
+        var profiles=org.mockito.Mockito.mock(PlannerProfileService.class);
+        org.mockito.Mockito.lenient().when(profiles.current()).thenReturn(ru.shturmanai.ai.PlannerProfile.DEFAULT);
         writer = new CatalogPointWriter(tripService, routePointRepository, dayPlanRepository,
                 new ru.shturmanai.ai.ServerRulesRouteBuilder(), budgetRecalculator,
-                tools.jackson.databind.json.JsonMapper.builder().build());
+                tools.jackson.databind.json.JsonMapper.builder().build(),profiles);
         service = new PlaceSearchService(tripService, dayPlanRepository, routePointRepository,
                 catalogClient, writer, quotaService, switchService, 10, 6);
         trip = new Trip();

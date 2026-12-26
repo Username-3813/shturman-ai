@@ -57,6 +57,12 @@ public class AiGenerationJob {
     @Column(name = "expected_route_version")
     private Long expectedRouteVersion;
 
+    @Column(name = "planner_profile_version")
+    private Long plannerProfileVersion;
+
+    public Long getPlannerProfileVersion() {return plannerProfileVersion;}
+    public void setPlannerProfileVersion(Long version) {this.plannerProfileVersion=version;}
+
     /** Корреляционный идентификатор запроса (НФТ-038). */
     @Column(name = "correlation_id", length = 64)
     private String correlationId;

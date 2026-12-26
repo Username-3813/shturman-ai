@@ -19,7 +19,8 @@ public record JobResponse(
         @Schema(description = "Режим подбора: AI или SERVER_RULES") String selectionMode,
         Instant createdAt,
         Instant startedAt,
-        Instant finishedAt
+        Instant finishedAt,
+        Long plannerProfileVersion
 ) {
     public static JobResponse from(AiGenerationJob job, List<String> warnings) {
         return new JobResponse(
@@ -32,7 +33,7 @@ public record JobResponse(
                 job.getSelectionMode() == null ? null : job.getSelectionMode().name(),
                 toInstant(job.getCreatedAt()),
                 toInstant(job.getStartedAt()),
-                toInstant(job.getFinishedAt()));
+                toInstant(job.getFinishedAt()), job.getPlannerProfileVersion());
     }
 
     private static Instant toInstant(LocalDateTime value) {

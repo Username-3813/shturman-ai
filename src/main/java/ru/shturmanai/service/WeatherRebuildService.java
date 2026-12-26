@@ -32,15 +32,17 @@ public class WeatherRebuildService {
     private final QueueGuard queue;
     private final AiJobService jobs;
     private final JsonMapper json;
+    private final PlannerProfileService profiles;
     private final double radius;
     private final ServerRulesRouteBuilder rules = new ServerRulesRouteBuilder();
 
     public WeatherRebuildService(WeatherPreviewStore store, TripService trips, WeatherClient weather,
                                  DgisCatalogClient catalog, AccountRiskService risks, IdempotencyService idem,
                                  SwitchService switches, SettingsService settings, QueueGuard queue, AiJobService jobs,
-                                 JsonMapper json, @Value("${app.generation.candidate-radius-km:25}") double radius) {
+                                 JsonMapper json, @Value("${app.generation.candidate-radius-km:25}") double radius, PlannerProfileService profiles) {
         this.store=store; this.trips=trips; this.weather=weather; this.catalog=catalog; this.risks=risks;
         this.idem=idem; this.switches=switches; this.settings=settings; this.queue=queue; this.jobs=jobs; this.json=json;
+        this.profiles=profiles;
         this.radius=Double.isFinite(radius) ? Math.max(1,Math.min(50,radius)) : 25;
     }
 
@@ -82,7 +84,9 @@ public class WeatherRebuildService {
                     var job=jobs.createPartialPending(user,tripId,new PartialRebuildRequest(request.expectedRouteVersion(),dayIds));
                     var generation=json.readValue(job.getRequestPayload(),RouteGenerationRequest.class);
                     var approved=new ApprovedWeatherRebuild(id,payload.response().expiresAt(),payload.replacements());
-                    job.setRequestPayload(json.writeValueAsString(generation.withPartial(
+                    var snapshot=payload.plannerProfile()==null?PlannerProfile.DEFAULT:payload.plannerProfile();
+                    job.setPlannerProfileVersion(payload.plannerProfile()==null?null:snapshot.version());
+                    job.setRequestPayload(json.writeValueAsString(generation.withPlannerProfile(snapshot).withPartial(
                             new RouteGenerationRequest.PartialScope(dayIds,approved))));
                     store.markConfirmed(tripId,id,job.getId());
                     return GenerateJobResponse.from(job,jobs.warningsOf(job));
@@ -91,6 +95,7 @@ public class WeatherRebuildService {
 
     private WeatherPreviewStore.Payload build(WeatherPreviewStore.Claim claim, Long user) {
         Trip trip=claim.trip();
+        var profile=profiles.current();
         var now=LocalDateTime.now(ZoneId.of(trip.getCityTimezone()));
         store.requireCurrent(user,trip.getId(),claim);
         switches.requireEnabled(ServiceSwitch.Service.WEATHER);
@@ -137,7 +142,8 @@ public class WeatherRebuildService {
                     trip.getAdultsCount(),trip.getChildrenCount(),trip.getCurrency(),trip.getInterests(),
                     new RoutePreferences(pace,trip.getChildrenCount()>0,trip.getMaxDailyWalkingKm(),trip.getTransportPreference(),
                             PacePolicy.of(pace,trip.getPaceSettings(),json)),true,null,
-                    new PlanningConstraints(trip.getArrivalTime(),trip.getDepartureTime(),List.of(),false));
+                    new PlanningConstraints(trip.getArrivalTime(),trip.getDepartureTime(),List.of(),false))
+                    .withPlannerProfile(profile);
             var planner=new PartialRoutePlanner();
             for (var day:claim.days()) {
                 var affected=targets.get(day.id());
@@ -162,7 +168,7 @@ public class WeatherRebuildService {
         warnings.add("Пороговые правила оценивают комфорт посещения, не безопасность дороги; цены альтернатив не подтверждены");
         var response=new WeatherRebuildPreviewResponse(claim.id(),trip.getId(),trip.getVersion(),claim.claimedAt(),
                 claim.expiresAt(),assessment.available(),List.copyOf(reports),List.copyOf(alternatives),List.copyOf(warnings));
-        return new WeatherPreviewStore.Payload(response,List.copyOf(replacements),forecast,policy,forecastAt);
+        return new WeatherPreviewStore.Payload(response,List.copyOf(replacements),forecast,policy,forecastAt,profile);
     }
 
 }

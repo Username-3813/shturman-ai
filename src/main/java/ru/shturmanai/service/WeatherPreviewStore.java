@@ -38,7 +38,14 @@ public class WeatherPreviewStore {
 
     public record Payload(WeatherRebuildPreviewResponse response, List<ApprovedWeatherRebuild.Replacement> replacements,
                           ru.shturmanai.integration.weather.WeatherForecast forecast,
-                          ru.shturmanai.ai.WeatherRiskEvaluator.Thresholds thresholds, Instant forecastAt) {}
+                          ru.shturmanai.ai.WeatherRiskEvaluator.Thresholds thresholds, Instant forecastAt,
+                          ru.shturmanai.ai.PlannerProfile plannerProfile) {
+        public Payload(WeatherRebuildPreviewResponse response,List<ApprovedWeatherRebuild.Replacement> replacements,
+                       ru.shturmanai.integration.weather.WeatherForecast forecast,
+                       ru.shturmanai.ai.WeatherRiskEvaluator.Thresholds thresholds,Instant forecastAt) {
+            this(response,replacements,forecast,thresholds,forecastAt,null);
+        }
+    }
     public record DaySlots(Long id, LocalDate date, List<RoutePoint> points) {}
     public record Claim(UUID id, Instant claimedAt, Instant expiresAt, Trip trip, List<DaySlots> days, Payload cached, WeatherMonitorStore.CachedForecast forecastCache) {}
     private record Row(UUID id, long version, String state, Instant claimedAt, Instant expiresAt, String payload) {}

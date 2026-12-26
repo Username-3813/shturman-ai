@@ -343,8 +343,7 @@ public class ItineraryApplyService {
                     point.setLatitude(place.latitude());
                     point.setLongitude(place.longitude());
                     point.setType(ru.shturmanai.entity.PointType.valueOf(rules.typeOf(place)));
-                    point.setDescription(mode == ru.shturmanai.entity.SelectionMode.AI
-                            ? "Выбрано ИИ из каталога 2ГИС, расписание составлено сервером" : "Выбрано сервером из каталога 2ГИС");
+                    point.setDescription(rules.explanation(request,place,mode));
                     point.setEndTime(visit.end());
                     point.setDurationMinutes((int) java.time.Duration.between(visit.start(), visit.end()).toMinutes());
                     point.setSource(mode == ru.shturmanai.entity.SelectionMode.AI ? PointSource.AI : PointSource.SERVER);

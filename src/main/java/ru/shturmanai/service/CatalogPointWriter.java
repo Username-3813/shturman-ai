@@ -38,10 +38,12 @@ public class CatalogPointWriter {
     private final ServerRulesRouteBuilder planner;
     private final BudgetRecalculator budget;
     private final JsonMapper json;
+    private final PlannerProfileService profiles;
 
     public CatalogPointWriter(TripService trips, RoutePointRepository points, DayPlanRepository days,
-                              ServerRulesRouteBuilder planner, BudgetRecalculator budget, JsonMapper json) {
-        this.trips = trips; this.points = points; this.days = days; this.planner = planner; this.budget = budget; this.json = json;
+                              ServerRulesRouteBuilder planner, BudgetRecalculator budget, JsonMapper json,
+                              PlannerProfileService profiles) {
+        this.trips = trips; this.points = points; this.days = days; this.planner = planner; this.budget = budget; this.json = json; this.profiles=profiles;
     }
 
     @Transactional
@@ -135,7 +137,7 @@ public class CatalogPointWriter {
                 || ordered.get(index + 1).getTransportCost() != null))
             throw new ConflictException("Замена затрагивает защищённую дорогу к соседней точке");
 
-        PacePolicy policy = PacePolicy.of(trip.getPace(), trip.getPaceSettings(), json);
+        PacePolicy policy = profiles.current().policy(trip.getPace(),PacePolicy.of(trip.getPace(),trip.getPaceSettings(),json));
         RoutePreferences prefs = new RoutePreferences(trip.getPace(), trip.getChildrenCount() > 0,
                 trip.getMaxDailyWalkingKm(), trip.getTransportPreference(), policy);
         if (ordered.size() > policy.maxPointsPerDay()) throw new ConflictException("Превышен лимит точек в дне");

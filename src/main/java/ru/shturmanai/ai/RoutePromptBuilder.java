@@ -23,7 +23,7 @@ public class RoutePromptBuilder {
                 Не раскрывай персональные идентификаторы участников и не приписывай голоса конкретным людям. Профиль — мягкая подсказка, а не источник фактов;
                 не объявляй место бесплатным или платным на основании предпочтений. Не воспроизводи профиль в ответе.
                 Учитывай интересы, состав группы, темп, транспорт, длительность поездки и прогноз, если он имеется.
-                Выбирай только ID из списка, без повторов. Не добавляй места самостоятельно.
+                Учитывай серверный балл rankingScore как подсказку, не как абсолютное ограничение. Выбирай только ID из списка, без повторов. Не добавляй места самостоятельно.
                 Отбирай достаточно подходящих мест для всех дней, не заполняй список неподходящими.
                 Отсутствие рейтинга не исключает объект. Не делай выводов о цене, часах работы или доступности для детей без данных.
                 Верни только JSON вида {"placeIds":["id1","id2"]}. Без пояснений и других полей.
@@ -67,9 +67,11 @@ public class RoutePromptBuilder {
         if (request.constraints().arrivalTime() != null) root.put("arrivalTime", request.constraints().arrivalTime().toString());
         if (request.constraints().departureTime() != null) root.put("departureTime", request.constraints().departureTime().toString());
         var entries = root.putArray("candidates");
-        for (CatalogPlace candidate : CatalogCandidates.index(candidates).values()) {
+        for (var scored : new ServerRulesRouteBuilder().rank(candidates,request)) {
+            CatalogPlace candidate=scored.place();
             var entry = entries.addObject();
             entry.put("id", candidate.externalId());
+            entry.put("rankingScore",Math.round(scored.score()*10000)/10000.0);
             entry.put("name", candidate.name());
             entry.set("rubrics", JSON.valueToTree(candidate.rubrics()));
             if (candidate.rating() != null) entry.put("rating", candidate.rating());

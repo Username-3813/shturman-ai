@@ -116,6 +116,13 @@ class GenerationQueueIntegrationTest {
     @BeforeEach
     void clear() {
         jdbc.execute("TRUNCATE account_deletion_journal, account_erasure_files, users, trips, ai_generation_jobs, usage_counters, idempotency_records, provider_usage, provider_budget_thresholds, auth_attempts, captcha_uses, email_verifications, account_restrictions, password_resets RESTART IDENTITY CASCADE");
+        // TRUNCATE users CASCADE also truncates planner_profiles (author FK); restore the migration seed.
+        jdbc.update("""
+                INSERT INTO planner_profiles(version,interests,rating,reviews,proximity,budget,group_weight,
+                    diversity,season,smoothing_k,review_normalization,slow_points,slow_buffer,slow_transfer,
+                    moderate_points,moderate_buffer,moderate_transfer,intense_points,intense_buffer,intense_transfer,reason)
+                VALUES(1,30,15,10,15,10,10,5,5,5,'LOG_MAX',5,20,30,7,10,45,10,5,60,'Test seed')
+                """);
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.provider-budget.%' OR key LIKE 'app.weather.monitor-%'");
         jdbc.update("UPDATE service_switches SET enabled=(service<>'REGISTRATION')");
         jdbc.update("DELETE FROM app_settings WHERE key LIKE 'app.auth.%' OR key LIKE 'app.rate-limit.%' OR key LIKE 'app.quotas.full-generation%' OR key LIKE 'app.quotas.partial-rebuild%' OR key='app.quotas.reserve-rebuild-per-day' OR key LIKE 'app.catalog.%' OR key LIKE 'app.quotas.publication%'");
@@ -1047,6 +1054,106 @@ class GenerationQueueIntegrationTest {
         }
         for(var entry:before.entrySet())
             assertEquals(entry.getValue(),jdbc.queryForObject("SELECT count(*)::int FROM "+entry.getKey(),Integer.class),entry.getKey());
+    }
+
+    private ru.shturmanai.ai.PlannerProfile.Parameters rankingProfile() {
+        var base=ru.shturmanai.ai.PlannerProfile.DEFAULT.parameters();
+        return new ru.shturmanai.ai.PlannerProfile.Parameters(
+                new ru.shturmanai.ai.PlannerProfile.Weights(100,0,0,0,0,0,0,0),
+                12,ru.shturmanai.ai.PlannerProfile.ReviewNormalization.LINEAR_MAX,
+                new ru.shturmanai.ai.PlannerProfile.Limits(4,25,25),base.moderate(),base.intense());
+    }
+
+    @Test
+    void plannerProfileUpdateRollbackAndJobSnapshotAreAtomic() {
+        var profiles=app.getBean(ru.shturmanai.service.PlannerProfileService.class);
+        long operator=catalogOperator(),owner=user(),firstTrip=trip(owner),otherTrip=trip(owner);
+        jdbc.update("UPDATE trips SET pace='SLOW' WHERE id IN (?,?)",firstTrip,otherTrip);
+        assertEquals(ru.shturmanai.ai.PlannerProfile.DEFAULT,profiles.current());
+        String firstKey=key();
+        var first=enqueue(owner,firstTrip,firstKey);
+        assertEquals(1L,first.plannerProfileVersion());
+        var changed=profiles.change(operator,1,rankingProfile(),"Калибровка");
+        assertEquals(2L,changed.profile().version());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,
+                ()->profiles.change(operator,1,rankingProfile(),"Устаревшая версия"));
+        assertEquals(first,enqueue(owner,firstTrip,firstKey));
+        var second=enqueue(owner,otherTrip,key());
+        assertEquals(2L,second.plannerProfileVersion());
+        var mapper=app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var storedFirst=mapper.readValue(jobs.getOwned(owner,first.jobId()).getRequestPayload(),
+                ru.shturmanai.ai.RouteGenerationRequest.class);
+        var storedSecond=mapper.readValue(jobs.getOwned(owner,second.jobId()).getRequestPayload(),
+                ru.shturmanai.ai.RouteGenerationRequest.class);
+        assertEquals(1L,storedFirst.plannerProfile().version());
+        assertEquals(5,storedFirst.preferences().pacePolicy().maxPointsPerDay());
+        assertEquals(2L,storedSecond.plannerProfile().version());
+        assertEquals(4,storedSecond.preferences().pacePolicy().maxPointsPerDay());
+        assertEquals(rankingProfile(),storedSecond.plannerProfile().parameters());
+        var restored=profiles.rollback(operator,2,1,"Возврат к базовому профилю");
+        assertEquals(3L,restored.profile().version());
+        assertEquals(1L,restored.rollbackOf());
+        assertEquals(ru.shturmanai.ai.PlannerProfile.DEFAULT.parameters(),restored.profile().parameters());
+        assertEquals(3,profiles.history().size());
+        assertEquals(2L,jobs.getOwned(owner,second.jobId()).getPlannerProfileVersion());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM audit_events WHERE event_type='PLANNER_PROFILE_ROLLED_BACK' AND entity_id='3'",Integer.class));
+    }
+
+    @Test
+    void concurrentPlannerProfileUpdatesRejectStaleRevision() throws Exception {
+        var profiles=app.getBean(ru.shturmanai.service.PlannerProfileService.class);
+        long operator=catalogOperator();
+        var barrier=new CyclicBarrier(2);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            Callable<Boolean> attempt=()->{
+                barrier.await(10,TimeUnit.SECONDS);
+                try {profiles.change(operator,1,rankingProfile(),"Калибровка");return true;}
+                catch(ru.shturmanai.exception.ConflictException ex) {return false;}
+            };
+            var one=pool.submit(attempt);var two=pool.submit(attempt);
+            assertNotEquals(one.get(15,TimeUnit.SECONDS),two.get(15,TimeUnit.SECONDS));
+        }
+        assertEquals(2,profiles.history().size());
+        assertEquals(2L,profiles.current().version());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                ()->jdbc.update("UPDATE planner_profiles SET interests=25 WHERE version=2"));
+    }
+
+    @Test
+    void plannerProfileHttpIsOpsOnlyAndValidatesWholeProfile() throws Exception {
+        long regular=account(),operator=account();
+        String secret="JBSWY3DPEHPK3PXP";
+        jdbc.update("UPDATE users SET role='OPS',ops_totp_secret=? WHERE id=?",secret,operator);
+        var auth=app.getBean(AuthService.class);
+        String regularToken=auth.login(new LoginRequest(email(regular),"OldPass123")).accessToken();
+        String opsToken=auth.login(new LoginRequest(email(operator),"OldPass123")).accessToken();
+        String path="/api/v1/ops/planner-profile";
+        try(var client=HttpClient.newHttpClient()) {
+            assertEquals(401,http(client,"GET",path,null,null,null,null).statusCode());
+            assertEquals(403,http(client,"GET",path,null,null,null,regularToken).statusCode());
+            assertEquals(401,http(client,"GET",path,null,null,null,opsToken).statusCode());
+            String url="http://127.0.0.1:"+app.getEnvironment().getRequiredProperty("local.server.port")+path;
+            var totp=app.getBean(ru.shturmanai.security.TotpService.class);
+            String code=totp.generate(secret,java.time.Instant.now().getEpochSecond()/30);
+            var current=client.send(HttpRequest.newBuilder(URI.create(url)).header("Authorization","Bearer "+opsToken)
+                    .header("X-OPS-TOTP",code).GET().build(),HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,current.statusCode());
+            assertEquals(1L,json(current.body()).path("profile").path("version").asLong());
+            var mapper=app.getBean(tools.jackson.databind.json.JsonMapper.class);
+            String valid=mapper.writeValueAsString(Map.of("parameters",rankingProfile(),"expectedVersion",1,"reason","Test"));
+            String invalid=valid.replace("\"interests\":100","\"interests\":99");
+            var bad=client.send(HttpRequest.newBuilder(URI.create(url)).header("Authorization","Bearer "+opsToken)
+                    .header("X-OPS-TOTP",totp.generate(secret,java.time.Instant.now().getEpochSecond()/30))
+                    .header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString(invalid)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(400,bad.statusCode(),bad.body());
+            var good=client.send(HttpRequest.newBuilder(URI.create(url)).header("Authorization","Bearer "+opsToken)
+                    .header("X-OPS-TOTP",totp.generate(secret,java.time.Instant.now().getEpochSecond()/30))
+                    .header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString(valid)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,good.statusCode(),good.body());
+            assertEquals(2L,json(good.body()).path("profile").path("version").asLong());
+        }
     }
 
     @Test
@@ -2086,7 +2193,8 @@ class GenerationQueueIntegrationTest {
                 app.getBean(ru.shturmanai.service.WeatherPreviewStore.class),app.getBean(ru.shturmanai.service.TripService.class),
                 weather,catalog,app.getBean(ru.shturmanai.service.auth.AccountRiskService.class),idempotency,
                 app.getBean(ru.shturmanai.service.SwitchService.class),app.getBean(ru.shturmanai.service.SettingsService.class),
-                app.getBean(ru.shturmanai.service.QueueGuard.class),jobs,app.getBean(tools.jackson.databind.json.JsonMapper.class),25);
+                app.getBean(ru.shturmanai.service.QueueGuard.class),jobs,app.getBean(tools.jackson.databind.json.JsonMapper.class),25,
+                app.getBean(ru.shturmanai.service.PlannerProfileService.class));
     }
 
     private ru.shturmanai.integration.catalog.CatalogPlace weatherPlace(String id,String rubric,
@@ -2153,9 +2261,12 @@ class GenerationQueueIntegrationTest {
         org.mockito.Mockito.verify(catalog,org.mockito.Mockito.times(2)).search(org.mockito.ArgumentMatchers.anyString(),
                 org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any());
 
+        var profiles=app.getBean(ru.shturmanai.service.PlannerProfileService.class);
+        profiles.change(catalogOperator(),1,rankingProfile(),"После погодного предложения");
         String confirmKey=key();
         var job=service.confirm(owner,trip,preview.previewId(),request,confirmKey);
         assertEquals("PARTIAL",job.jobType());
+        assertEquals(1L,job.plannerProfileVersion());
         assertEquals(before,pointSnapshot(park));
         assertEquals(job.jobId(),service.confirm(owner,trip,preview.previewId(),request,confirmKey).jobId());
         assertThrows(RouteChangedException.class,() -> service.confirm(owner,trip,preview.previewId(),request,key()));

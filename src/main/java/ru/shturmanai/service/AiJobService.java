@@ -48,6 +48,7 @@ public class AiJobService {
     private final long executionTimeoutSeconds;
     private final QuotaService quotaService;
     private final JsonMapper jsonMapper;
+    private final PlannerProfileService plannerProfiles;
 
     public AiJobService(AiGenerationJobRepository jobRepository,
                         TripRepository tripRepository,
@@ -58,7 +59,8 @@ public class AiJobService {
                         QuotaService quotaService,
                         JsonMapper jsonMapper,
                         @Value("${app.generation.queue-timeout-seconds:300}") long queueTimeoutSeconds,
-                        @Value("${app.ai.job-timeout-seconds:600}") long executionTimeoutSeconds) {
+                        @Value("${app.ai.job-timeout-seconds:600}") long executionTimeoutSeconds,
+                        PlannerProfileService plannerProfiles) {
         this.jobRepository = jobRepository;
         this.tripRepository = tripRepository;
         this.dayPlanRepository = dayPlanRepository;
@@ -69,6 +71,7 @@ public class AiJobService {
         this.executionTimeoutSeconds = Math.max(1, executionTimeoutSeconds);
         this.quotaService = quotaService;
         this.jsonMapper = jsonMapper;
+        this.plannerProfiles=plannerProfiles;
     }
 
     @Transactional
@@ -151,7 +154,8 @@ public class AiJobService {
                 new RoutePreferences(pace, withChildren, maxWalkingKm, trip.getTransportPreference(),
                         PacePolicy.of(pace, paceSettings, jsonMapper)),
                 regenerate, null, constraints)
-                .withTravelerProfileUsage(request==null?null:request.useTravelerProfile());
+                .withTravelerProfileUsage(request==null?null:request.useTravelerProfile())
+                .withPlannerProfile(plannerProfiles.current());
 
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
@@ -161,6 +165,7 @@ public class AiJobService {
             job.setReservedQuotaDay(reservedDay);
             job.setReservedQuotaUserId(userId);
         }
+        job.setPlannerProfileVersion(aiRequest.plannerProfile().version());
         job.setRequestPayload(jsonMapper.writeValueAsString(aiRequest));
         if (trip.getStatus() == TripStatus.DRAFT) {
             trip.setStatus(TripStatus.PLANNING);
@@ -208,12 +213,14 @@ public class AiJobService {
                         trip.getTransportPreference(), PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
                 true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false),
                 new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()))
-                .withTravelerProfileUsage(request.useTravelerProfile());
+                .withTravelerProfileUsage(request.useTravelerProfile())
+                .withPlannerProfile(plannerProfiles.current());
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
         job.setStatus(AiJobStatus.PENDING);
         job.setJobType(JobType.PARTIAL);
         job.setExpectedRouteVersion(trip.getVersion());
+        job.setPlannerProfileVersion(aiRequest.plannerProfile().version());
         job.setRequestPayload(jsonMapper.writeValueAsString(aiRequest));
         return jobRepository.saveAndFlush(job);
     }
