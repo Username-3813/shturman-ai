@@ -54,6 +54,8 @@ public class TripLogisticsService {
         if (update==null || update.expectedRouteVersion()==null) throw new BadRequestException("Укажи expectedRouteVersion");
         Trip trip=trips.lockOwnedEditable(owner,tripId);
         CatalogPointService.checkVersion(trip,update.expectedRouteVersion());
+        if(trip.getDailyPlanning()!=null && days.existsByTripId(tripId))
+            throw new ConflictException("Сначала сбрось или перестрой дневные интервалы");
         if (jobs.existsByTripIdAndStatusIn(tripId,List.of(AiJobStatus.PENDING,AiJobStatus.RUNNING)))
             throw new ConflictException("Дождись завершения генерации");
         var constraints=new PlanningConstraints(update.arrivalTime(),update.departureTime(),List.of(),false,update.logistics());
@@ -133,10 +135,16 @@ public class TripLogisticsService {
                         }
                     }
                     fits &= BoundaryLegs.fits(exit,end-last.getEndTime().toSecondOfDay()/60,pace,prefs,walking);
-                    if (origin!=null && first.getStartTime().toSecondOfDay()/60-entry.minutes()>=0)
-                        incoming=new Leg(entry.mode(),entry.minutes(),first.getStartTime().minusMinutes(entry.minutes()),first.getStartTime(),"UNKNOWN");
-                    if (destination!=null && last.getEndTime().toSecondOfDay()/60+exit.minutes()<1440)
-                        outgoing=new Leg(exit.mode(),exit.minutes(),last.getEndTime(),last.getEndTime().plusMinutes(exit.minutes()),"UNKNOWN");
+                    var blocks=DailyAgenda.read(trip.getDailyAgenda()).stream().filter(d->d.date().equals(date))
+                            .findFirst().map(d->d.schedule().blocks()).orElse(List.of());
+                    var incomingEnd=blocks.stream().filter(b->b.kind()==DailyAgenda.Kind.REST && b.end().equals(first.getStartTime()))
+                            .map(DailyAgenda.Block::start).findFirst().orElse(first.getStartTime());
+                    var outgoingStart=blocks.stream().filter(b->b.kind()==DailyAgenda.Kind.REST && b.start().equals(last.getEndTime()))
+                            .map(DailyAgenda.Block::end).findFirst().orElse(last.getEndTime());
+                    if (origin!=null && incomingEnd.toSecondOfDay()/60-entry.minutes()>=0)
+                        incoming=new Leg(entry.mode(),entry.minutes(),incomingEnd.minusMinutes(entry.minutes()),incomingEnd,"UNKNOWN");
+                    if (destination!=null && outgoingStart.toSecondOfDay()/60+exit.minutes()<1440)
+                        outgoing=new Leg(exit.mode(),exit.minutes(),outgoingStart,outgoingStart.plusMinutes(exit.minutes()),"UNKNOWN");
                 }
             } else if (origin!=null || destination!=null) warnings.add("NO_VISITS_FOR_BOUNDARY_LEGS");
             if (!fits) warnings.add("BOUNDARY_WINDOW_CONFLICT");

@@ -6,4 +6,10 @@ import java.time.LocalDate;
 
 /** Только ручное действие владельца. Источник CONFIRMED проверен владельцем, не сервером. */
 public record UpdatePriceRequest(Long expectedRouteVersion,PriceTerms.Quality quality,PriceTerms.Unit unit,
-                                 BigDecimal amount,BigDecimal childRate,String reference,LocalDate checkedOn) {}
+                                 BigDecimal amount,BigDecimal childRate,String reference,LocalDate checkedOn,
+                                 java.util.List<ru.shturmanai.entity.AgeRate> ageRates) {
+    public UpdatePriceRequest(Long expectedRouteVersion,PriceTerms.Quality quality,PriceTerms.Unit unit,
+                              BigDecimal amount,BigDecimal childRate,String reference,LocalDate checkedOn) {
+        this(expectedRouteVersion,quality,unit,amount,childRate,reference,checkedOn,null);
+    }
+}

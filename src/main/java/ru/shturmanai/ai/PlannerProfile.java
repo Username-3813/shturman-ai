@@ -37,8 +37,13 @@ public record PlannerProfile(long version, Parameters parameters) {
     }
 
     public record Parameters(Weights weights,Integer smoothingK,ReviewNormalization reviewNormalization,
-                             Limits slow,Limits moderate,Limits intense) {
+                             Limits slow,Limits moderate,Limits intense,FamilyRules family) {
+        public Parameters(Weights weights,Integer smoothingK,ReviewNormalization reviewNormalization,
+                          Limits slow,Limits moderate,Limits intense) {
+            this(weights,smoothingK,reviewNormalization,slow,moderate,intense,FamilyRules.DEFAULT);
+        }
         public Parameters {
+            if(family==null) family=FamilyRules.DEFAULT;
             if(weights==null || smoothingK==null || smoothingK<1 || smoothingK>100
                     || reviewNormalization==null || slow==null || moderate==null || intense==null)
                 throw new IllegalArgumentException("Укажи все параметры профиля; k от 1 до 100");

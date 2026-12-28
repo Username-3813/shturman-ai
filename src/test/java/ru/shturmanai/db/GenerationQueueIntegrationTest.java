@@ -520,6 +520,54 @@ class GenerationQueueIntegrationTest {
         assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM usage_counters WHERE subject_id=?",Integer.class,owner));
     }
 
+    @Test
+    void dailyPlanningPersistsAgendaAndMealBudgetAndKeepsAgesPrivate() {
+        long owner=user(), member=user(), trip=trip(owner);
+        joinTrip(owner,trip,member);
+        jdbc.update("UPDATE trips SET children_count=1,people_count=2 WHERE id=?",trip);
+        var daily=app.getBean(ru.shturmanai.service.DailyPlanningService.class);
+        var meal=new ru.shturmanai.ai.DailyPlanningSettings.Meal(ru.shturmanai.ai.DailyPlanningSettings.MealKind.LUNCH,
+                ru.shturmanai.ai.DailyPlanningSettings.MealMode.BREAK,LocalTime.of(12,0),LocalTime.of(15,0),60,
+                new java.math.BigDecimal("500"),"PRIVATE-PREFERENCE");
+        var settings=new ru.shturmanai.ai.DailyPlanningSettings(List.of(new ru.shturmanai.ai.DailyPlanningSettings.Child(5)),List.of(meal));
+        var state=daily.save(owner,trip,new ru.shturmanai.service.DailyPlanningService.Update(routeVersion(trip),settings));
+        assertEquals(settings,state.settings());
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->daily.get(member,trip));
+        assertThrows(RouteChangedException.class,()->daily.save(owner,trip,new ru.shturmanai.service.DailyPlanningService.Update(state.routeVersion()-1,null)));
+        var job=enqueue(owner,trip,key());
+        applyCatalogJob(owner,job,List.of(planningPlace("daily-a"),planningPlace("daily-b")));
+        assertEquals(2,daily.get(owner,trip).days().size());
+        var shared=daily.agenda(member,trip);
+        assertEquals(2,shared.size());
+        String view=app.getBean(tools.jackson.databind.json.JsonMapper.class).writeValueAsString(shared);
+        assertFalse(view.contains("PRIVATE-PREFERENCE")); assertFalse(view.contains("\"age\""));
+        var budget=tripBudget().get(owner,trip);
+        assertEquals(0,new java.math.BigDecimal("2000").compareTo(budget.plannedByCategory().get("FOOD")));
+        assertTrue(budget.breakdown().articles().stream().anyMatch(a->a.meal()==ru.shturmanai.ai.DailyPlanningSettings.MealKind.LUNCH));
+    }
+
+    @Test
+    void ageTierPriceRoundTripsThroughPostgresAndUsesIndividualChildAges() {
+        long owner=user(),trip=trip(owner);
+        jdbc.update("UPDATE trips SET children_count=2,people_count=3 WHERE id=?",trip);
+        var daily=app.getBean(ru.shturmanai.service.DailyPlanningService.class);
+        var settings=new ru.shturmanai.ai.DailyPlanningSettings(List.of(new ru.shturmanai.ai.DailyPlanningSettings.Child(4),
+                new ru.shturmanai.ai.DailyPlanningSettings.Child(10)),List.of());
+        daily.save(owner,trip,new ru.shturmanai.service.DailyPlanningService.Update(routeVersion(trip),settings));
+        var job=enqueue(owner,trip,key());
+        applyCatalogJob(owner,job,List.of(planningPlace("age-museum")));
+        var id=pointId(trip,"age-museum");
+        var rates=List.of(new ru.shturmanai.entity.AgeRate(0,6,new java.math.BigDecimal("0")),
+                new ru.shturmanai.entity.AgeRate(7,17,new java.math.BigDecimal("200")));
+        var price=new ru.shturmanai.dto.request.UpdatePriceRequest(routeVersion(trip),
+                ru.shturmanai.entity.PriceTerms.Quality.CONFIRMED,ru.shturmanai.entity.PriceTerms.Unit.PER_PERSON,
+                new java.math.BigDecimal("500"),null,"Прайс",LocalDate.of(2026,1,1),rates);
+        var b=tripBudget().setPrice(owner,trip,id,ru.shturmanai.entity.BudgetArticleKind.VISIT,price);
+        assertEquals(0,new java.math.BigDecimal("700").compareTo(b.breakdown().confirmedPlanned()));
+        var stored=app.getBean(ru.shturmanai.repository.RoutePointRepository.class).findById(id).orElseThrow();
+        assertEquals(rates,stored.getVisitPrice().getAgeRates());
+    }
+
     private ru.shturmanai.service.BudgetService tripBudget() {
         return app.getBean(ru.shturmanai.service.BudgetService.class);
     }

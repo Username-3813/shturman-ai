@@ -142,7 +142,7 @@ public class WeatherRebuildService {
                     trip.getAdultsCount(),trip.getChildrenCount(),trip.getCurrency(),trip.getInterests(),
                     new RoutePreferences(pace,trip.getChildrenCount()>0,trip.getMaxDailyWalkingKm(),trip.getTransportPreference(),
                             PacePolicy.of(pace,trip.getPaceSettings(),json)),true,null,
-                    new PlanningConstraints(trip.getArrivalTime(),trip.getDepartureTime(),List.of(),false,TripLogistics.read(trip.getLogistics())))
+                    new PlanningConstraints(trip.getArrivalTime(),trip.getDepartureTime(),List.of(),false,TripLogistics.read(trip.getLogistics()),DailyPlanningSettings.read(trip.getDailyPlanning())))
                     .withPlannerProfile(profile);
             var planner=new PartialRoutePlanner();
             for (var day:claim.days()) {

@@ -119,6 +119,9 @@ public class AiJobRunner {
                 for (CatalogPlace p : candidates) if (request.constraints().requiredIds().contains(p.externalId()))
                     merged.put(p.externalId(), p);
                 for (CatalogPlace p : selected) merged.putIfAbsent(p.externalId(), p);
+                if(wantsVenue(request)) for(CatalogPlace p:candidates) {
+                    if("FOOD".equals(serverRulesBuilder.typeOf(p))) merged.putIfAbsent(p.externalId(),p);
+                }
                 selected = List.copyOf(merged.values());
             } catch (AccountAccessException | ProviderBudgetException e) {
                 // Отказ политики доступа или бюджета не обходится резервным режимом.
@@ -239,8 +242,20 @@ public class AiJobRunner {
         }
     }
 
+    private static boolean wantsVenue(RouteGenerationRequest request) {
+        return request.partial()==null && request.constraints().dailyPlanning()!=null
+                && request.constraints().dailyPlanning().meals().stream().anyMatch(m->m.mode()==DailyPlanningSettings.MealMode.VENUE
+                    && (m.preferences()==null || m.preferences().isBlank()));
+    }
+
     /** Фразы поиска по интересам поездки: текущий предел шесть фраз на задачу. */
     private List<String> queryPhrases(RouteGenerationRequest request) {
-        return request.groupInterests().queryPhrases(request.interests());
+        var base=request.groupInterests().queryPhrases(request.interests());
+        if(!wantsVenue(request)) return base;
+        var phrases=new java.util.LinkedHashSet<String>();
+        if(!base.isEmpty()) phrases.add(base.getFirst());
+        phrases.add("кафе");
+        phrases.addAll(base);
+        return phrases.stream().limit(6).toList();
     }
 }

@@ -82,16 +82,18 @@ public final class PartialRoutePlanner {
         if (!canAttempt(ordered, date, now) || ordered.size() > ServerRulesRouteBuilder.policy(request).maxPointsPerDay())
             return visits;
         // Не трогаем некорректный день: он требует ручного исправления перед перестроением.
-        if (!valid(request, date, visits)) return visits;
+        if (!valid(request, date, visits) || (request.constraints().dailyPlanning()!=null && !agenda(request,date,visits).feasible())) return visits;
         var ranked = planner.rank(candidates, request,date);
         for (int i = 0; i < ordered.size(); i++) {
             if (!replaceable(ordered, i, date, now) || (targets != null && !targets.contains(ordered.get(i).getId()))) continue;
             Visit old = visits.get(i);
+            if(request.constraints().dailyPlanning()!=null && agenda(request,date,visits).blocks().stream().anyMatch(b->
+                    b.kind()==DailyAgenda.Kind.MEAL_VENUE && Objects.equals(b.pointOrder(),old.original().getOrderIndex()))) continue;
             for (var item : ranked) {
                 CatalogPlace place = item.place();
                 if (used.contains(place.externalId()) || (!exact.isEmpty()
                         && !Objects.equals(exact.get(old.original().getId()), place.externalId()))) continue;
-                int duration = planner.durationOf(place);
+                int duration = DailyAgenda.visitDuration(request,planner.typeOf(place),planner.durationOf(place));
                 int start = old.start().toSecondOfDay() / 60;
                 int end = start + duration;
                 if (old.start().getSecond() != 0 || old.start().getNano() != 0
@@ -103,11 +105,21 @@ public final class PartialRoutePlanner {
                 updateIncoming(request, trial, i);
                 if (i + 1 < trial.size()) updateIncoming(request, trial, i + 1);
                 if (!valid(request, date, trial)) continue;
+                if(request.constraints().dailyPlanning()!=null) {
+                    var before=agenda(request,date,visits);
+                    var after=agenda(request,date,trial);
+                    if(!before.feasible() || !after.feasible() || !before.blocks().equals(after.blocks())
+                            || ("FOOD".equals(planner.typeOf(place)) && after.blocks().stream().noneMatch(b->
+                                b.kind()==DailyAgenda.Kind.MEAL_VENUE && Objects.equals(b.pointOrder(),old.original().getOrderIndex())))) continue;
+                }
                 if (date.equals(now.toLocalDate())) {
                     Visit next = trial.get(i);
                     int incoming = i == 0 ? BoundaryLegs.estimate(request.constraints().origin(date,request.startDate(),
                             request.latitude(),request.longitude()),next.lat(),next.lon(),request.preferences()).minutes() : next.minutes();
-                    if (Duration.between(now.toLocalTime(), next.start()).toMinutes() < incoming) continue;
+                    String inboundMode=i==0?BoundaryLegs.estimate(request.constraints().origin(date,request.startDate(),
+                            request.latitude(),request.longitude()),next.lat(),next.lon(),request.preferences()).mode():next.mode();
+                    if (Duration.between(now.toLocalTime(), next.start()).toMinutes()
+                            < incoming+DailyAgenda.restAfterWalk(DailyAgenda.family(request),inboundMode)) continue;
                 }
                 visits = trial;
                 used.add(place.externalId());
@@ -123,6 +135,25 @@ public final class PartialRoutePlanner {
         var estimate = planner.preferredTransport(planner.haversineKm(prev.lat(), prev.lon(), cur.lat(), cur.lon()),
                 request.preferences());
         visits.set(i, cur.withTransport(estimate));
+    }
+
+    private DailyAgenda.Schedule agenda(RouteGenerationRequest r,LocalDate date,List<Visit> visits) {
+        var origin=r.constraints().origin(date,r.startDate(),r.latitude(),r.longitude());
+        var destination=r.constraints().destination(date,r.endDate());
+        List<DailyAgenda.Slot> slots=new ArrayList<>();
+        for(int i=0;i<visits.size();i++) {
+            var v=visits.get(i);
+            var first=i==0?BoundaryLegs.estimate(origin,v.lat(),v.lon(),r.preferences()):null;
+            String type=v.replacement()!=null?planner.typeOf(v.replacement()):v.original().getType()==null?"CUSTOM":v.original().getType().name();
+            slots.add(new DailyAgenda.Slot(i+1,type,DailyAgenda.minute(v.start()),DailyAgenda.minute(v.end()),
+                    i==0?first.mode():v.mode(),i==0?first.minutes():v.minutes(),v.replacement()!=null
+                    ?CatalogOpeningHours.known(v.replacement().openingHours(),date)
+                    :v.original().getDgisId()!=null && v.original().getCatalogVerifiedAt()!=null && v.original().isOpeningHoursChecked()));
+        }
+        var last=visits.isEmpty()?null:visits.getLast();
+        var exit=last==null?new BoundaryLegs.Estimate(null,0,0):BoundaryLegs.estimate(destination,last.lat(),last.lon(),r.preferences());
+        return DailyAgenda.evaluate(r.constraints().dailyPlanning(),DailyAgenda.family(r),r.constraints().start(date,r.startDate()),
+                r.constraints().end(date,r.endDate()),slots,exit.mode(),exit.minutes());
     }
 
     private boolean valid(RouteGenerationRequest request, LocalDate date, List<Visit> visits) {

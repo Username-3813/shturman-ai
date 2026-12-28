@@ -170,6 +170,8 @@ public class IcsCalendarBuilder {
             text.append(", ").append(terms.getChildRate().stripTrailingZeros().toPlainString())
                     .append(" ").append(currencyLabel).append("/реб.");
         }
+        for(var rate:terms.getAgeRates()) text.append(", ").append(rate.minAge()).append("–").append(rate.maxAge())
+                .append(" лет: ").append(rate.amount().stripTrailingZeros().toPlainString()).append(" ").append(currencyLabel);
         text.append(terms.getQuality() == PriceTerms.Quality.CONFIRMED
                 ? " (по источнику владельца)" : " (оценка)");
         return text.toString();

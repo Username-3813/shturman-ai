@@ -222,6 +222,13 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
         trip.setTitle(title);
     }
 
+    if(trip.getDailyPlanning()!=null && (request.startDate()!=null && !request.startDate().equals(trip.getStartDate())
+            || request.endDate()!=null && !request.endDate().equals(trip.getEndDate())
+            || request.childrenCount()!=null && request.childrenCount()!=trip.getChildrenCount()
+            || request.city()!=null && !request.city().equals(trip.getCity())
+            || dayPlanRepository.existsByTripId(tripId) && (request.pace()!=null || request.paceSettings()!=null || request.transportPreference()!=null)))
+        throw new ConflictException("Сначала пересмотри дневные ограничения поездки");
+
     if (trip.getLogistics()!=null && (request.city()!=null || request.startDate()!=null || request.endDate()!=null))
         throw new ConflictException("Сначала сбрось приватные параметры проживания и переездов");
     if (trip.getLogistics()!=null && dayPlanRepository.existsByTripId(tripId)

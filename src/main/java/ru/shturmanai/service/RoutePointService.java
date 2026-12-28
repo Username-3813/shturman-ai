@@ -52,6 +52,7 @@ public class RoutePointService {
             return clearTransport(userId, tripId, pointId);
         }
         var trip = tripService.lockOwnedEditable(userId, tripId);
+        if(trip.getDailyPlanning()!=null) throw new ru.shturmanai.exception.ConflictException("Изменение дороги требует пересчёта дневных интервалов");
 
         if (request.minutes() == null) {
             throw new BadRequestException("Укажи время в пути в минутах");
@@ -99,6 +100,7 @@ public class RoutePointService {
     @Transactional
     public PointResponse clearTransport(Long userId, Long tripId, Long pointId) {
         var trip = tripService.lockOwnedEditable(userId, tripId);
+        if(trip.getDailyPlanning()!=null) throw new ru.shturmanai.exception.ConflictException("Изменение дороги требует пересчёта дневных интервалов");
         if (trip.getLogistics()!=null) throw new ru.shturmanai.exception.ConflictException("Ручное изменение переезда требует повторной проверки логистики");
         RoutePoint point = loadPoint(pointId, tripId);
         if (budgetRecalculator.hasLinkedExpenses(pointId,ru.shturmanai.entity.BudgetArticleKind.TRANSPORT))

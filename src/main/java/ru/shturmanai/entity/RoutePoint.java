@@ -143,6 +143,7 @@ public class RoutePoint {
     @AttributeOverride(name="childRate",column=@Column(name="visit_child_rate",precision=12,scale=2))
     @AttributeOverride(name="reference",column=@Column(name="visit_price_reference",length=500))
     @AttributeOverride(name="checkedOn",column=@Column(name="visit_price_checked_on"))
+    @AttributeOverride(name="ageRatesJson",column=@Column(name="visit_age_rates",columnDefinition="TEXT"))
     private PriceTerms visitPrice=PriceTerms.unknown();
 
     @Embedded
@@ -151,6 +152,7 @@ public class RoutePoint {
     @AttributeOverride(name="childRate",column=@Column(name="leg_child_rate",precision=12,scale=2))
     @AttributeOverride(name="reference",column=@Column(name="leg_price_reference",length=500))
     @AttributeOverride(name="checkedOn",column=@Column(name="leg_price_checked_on"))
+    @AttributeOverride(name="ageRatesJson",column=@Column(name="leg_age_rates",columnDefinition="TEXT"))
     private PriceTerms legPrice=PriceTerms.unknown();
 
     @Column(name = "order_index", nullable = false)

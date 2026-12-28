@@ -40,11 +40,11 @@ public record PointResponse(
         String exposure, PriceResponse visitPrice
 ) {
     public record PriceResponse(String quality,String unit,BigDecimal childRate,String source,
-                                String reference,java.time.LocalDate checkedOn,String currency) {
+                                String reference,java.time.LocalDate checkedOn,String currency,java.util.List<ru.shturmanai.entity.AgeRate> ageRates) {
         public static PriceResponse from(ru.shturmanai.entity.PriceTerms terms,ru.shturmanai.entity.CostSource source,String currency) {
             return new PriceResponse(terms.getQuality().name(),terms.getUnit().name(),terms.getChildRate(),
                     source==null || terms.getQuality()==ru.shturmanai.entity.PriceTerms.Quality.UNKNOWN?null:source.name(),
-                    terms.getReference(),terms.getCheckedOn(),currency);
+                    terms.getReference(),terms.getCheckedOn(),currency,terms.getAgeRates());
         }
     }
 

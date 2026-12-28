@@ -177,6 +177,8 @@ public class ItineraryApplyService {
         dayWeatherRepository.deleteAllForTrip(trip.getId());
         saveWeatherSnapshot(trip.getId(), request.weather());
 
+        List<ru.shturmanai.ai.DailyAgenda.Day> agendas=new ArrayList<>();
+        trip.setDailyPlanning(request.constraints().dailyPlanning()==null?null:request.constraints().dailyPlanning().toJson());
         for (AiRouteValidator.ValidDay validDay : route.days()) {
             DayPlan day = new DayPlan();
             day.setTripId(trip.getId());
@@ -231,7 +233,13 @@ public class ItineraryApplyService {
                 points.add(point);
             }
             routePointRepository.saveAll(points);
+            if(request.constraints().dailyPlanning()!=null) {
+                var schedule=ru.shturmanai.ai.DailyAgenda.fromPoints(request,validDay.date(),points);
+                if(!schedule.feasible()) throw new AiResponseException("FAMILY_WINDOW_CONFLICT");
+                agendas.add(new ru.shturmanai.ai.DailyAgenda.Day(savedDay.getId(),validDay.date(),request.plannerProfile().version(),schedule));
+            }
         }
+        trip.setDailyAgenda(request.constraints().dailyPlanning()==null?null:ru.shturmanai.ai.DailyAgenda.write(agendas));
         // Если срок истёк на сохранении, откатить весь маршрут, а worker отметит задачу FAILED.
         if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
         // ГТ-038: правка маршрута увеличивает общую версию в той же транзакции
@@ -363,6 +371,8 @@ public class ItineraryApplyService {
                     point.setTransportCostSource(null);
                 }
             }
+            if(changedDay>0 && request.constraints().dailyPlanning()!=null)
+                DailyPlanningService.requireUnchanged(trip,day,ordered,request);
             if (changedDay == 0) {
                 skipped++;
                 warnings.add("DAY_UNCHANGED: " + day.getDate() + " — нет безопасной замены");

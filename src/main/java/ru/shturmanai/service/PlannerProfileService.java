@@ -18,6 +18,7 @@ import java.util.Map;
 /** One consistent row per profile; no per-weight mixed versions or process-local cache. */
 @Service
 public class PlannerProfileService {
+    private static final tools.jackson.databind.json.JsonMapper JSON=tools.jackson.databind.json.JsonMapper.builder().build();
     private final JdbcTemplate jdbc;
     private final AuditService audit;
 
@@ -72,14 +73,14 @@ public class PlannerProfileService {
                 INSERT INTO planner_profiles(version,interests,rating,reviews,proximity,budget,group_weight,
                   diversity,season,smoothing_k,review_normalization,slow_points,slow_buffer,slow_transfer,
                   moderate_points,moderate_buffer,moderate_transfer,intense_points,intense_buffer,intense_transfer,
-                  created_by,reason,rollback_of)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  created_by,reason,rollback_of,family_rules)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,version,w.interests(),w.rating(),w.reviews(),w.proximity(),w.budget(),w.group(),
                 w.diversity(),w.season(),p.smoothingK(),p.reviewNormalization().name(),
                 p.slow().maxPointsPerDay(),p.slow().bufferMinutes(),p.slow().maxTransferMinutes(),
                 p.moderate().maxPointsPerDay(),p.moderate().bufferMinutes(),p.moderate().maxTransferMinutes(),
                 p.intense().maxPointsPerDay(),p.intense().bufferMinutes(),p.intense().maxTransferMinutes(),
-                operator,reason,target);
+                operator,reason,target,JSON.writeValueAsString(p.family()));
         audit.recordRequired(operator, AuditEvent.ActorType.OPS,target==null?"PLANNER_PROFILE_CHANGED":"PLANNER_PROFILE_ROLLED_BACK",
                 "PLANNER_PROFILE",version,target==null?Map.of("version",version):Map.of("version",version,"targetVersion",target));
         return revision(version);
@@ -90,7 +91,8 @@ public class PlannerProfileService {
                 rs.getInt("proximity"),rs.getInt("budget"),rs.getInt("group_weight"),rs.getInt("diversity"),rs.getInt("season"));
         var p=new PlannerProfile.Parameters(weights,rs.getInt("smoothing_k"),
                 PlannerProfile.ReviewNormalization.valueOf(rs.getString("review_normalization")),
-                limits(rs,"slow"),limits(rs,"moderate"),limits(rs,"intense"));
+                limits(rs,"slow"),limits(rs,"moderate"),limits(rs,"intense"),
+                JSON.readValue(rs.getString("family_rules"),ru.shturmanai.ai.FamilyRules.class));
         return new Revision(new PlannerProfile(rs.getLong("version"),p),rs.getObject("created_at",OffsetDateTime.class),
                 rs.getObject("created_by",Long.class),rs.getString("reason"),rs.getObject("rollback_of",Long.class));
     }

@@ -77,7 +77,7 @@ public class BudgetService {
         PriceTerms terms;
         BigDecimal amount=request.amount();
         if (request.quality()==PriceTerms.Quality.UNKNOWN) {
-            if(amount!=null || request.childRate()!=null || request.reference()!=null || request.checkedOn()!=null)
+            if(amount!=null || request.childRate()!=null || request.reference()!=null || request.checkedOn()!=null || (request.ageRates()!=null && !request.ageRates().isEmpty()))
                 throw new BadRequestException("Неизвестная цена не содержит сумму или источник");
             terms=PriceTerms.unknown();
         } else {
@@ -92,7 +92,8 @@ public class BudgetService {
                 throw new BadRequestException("Дата проверки не может быть в будущем");
             if (request.quality()==PriceTerms.Quality.CONFIRMED && (reference==null || checked==null))
                 throw new BadRequestException("Для подтверждённой цены укажи источник и дату проверки");
-            terms=new PriceTerms(request.quality(),request.unit(),child,reference,checked);
+            try {terms=new PriceTerms(request.quality(),request.unit(),child,reference,checked,request.ageRates());}
+            catch(IllegalArgumentException e) {throw new BadRequestException(e.getMessage());}
         }
         if (!"RUB".equals(point.getCurrency()) && (kind==BudgetArticleKind.VISIT
                 ?point.getTransportCost()!=null:point.getCostEstimate()!=null))

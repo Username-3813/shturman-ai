@@ -199,6 +199,23 @@ public class AiRouteValidator {
                 if (!BoundaryLegs.fits(leg,request.constraints().end(date,request.endDate())-previous.end().toSecondOfDay()/60,
                         policy,request.preferences(),walking)) throw invalidCatalog();
             }
+            if(request.constraints().dailyPlanning()!=null) {
+                List<DailyAgenda.Slot> slots=new ArrayList<>();
+                var origin=request.constraints().origin(date,request.startDate(),request.latitude(),request.longitude());
+                for(int j=0;j<points.size();j++) {
+                    var p=points.get(j);
+                    if(!p.type().name().equals(planner.typeOf(candidates.get(p.dgisId())))) throw invalidCatalog();
+                    var inbound=j==0?BoundaryLegs.estimate(origin,p.latitude(),p.longitude(),request.preferences()):null;
+                    slots.add(new DailyAgenda.Slot(j+1,p.type().name(),DailyAgenda.minute(p.start()),DailyAgenda.minute(p.end()),
+                            j==0?inbound.mode():p.transportFromPrevious().mode().name(),
+                            j==0?inbound.minutes():p.transportFromPrevious().minutes(),CatalogOpeningHours.known(candidates.get(p.dgisId()).openingHours(),date)));
+                }
+                var exit=previous==null?new BoundaryLegs.Estimate(null,0,0):BoundaryLegs.estimate(
+                        request.constraints().destination(date,request.endDate()),previous.latitude(),previous.longitude(),request.preferences());
+                var agenda=DailyAgenda.evaluate(request.constraints().dailyPlanning(),DailyAgenda.family(request),
+                        request.constraints().start(date,request.startDate()),request.constraints().end(date,request.endDate()),slots,exit.mode(),exit.minutes());
+                if(!agenda.feasible()) throw invalidCatalog();
+            }
             if (points.size() < ServerRulesRouteBuilder.minimumPoints(request))
                 problems.add("FEW_PLACES: " + date + ", мест: " + points.size());
             days.add(new ValidDay(date, truncate(blankToNull(day.title()), 255), blankToNull(day.summary()), List.copyOf(points)));

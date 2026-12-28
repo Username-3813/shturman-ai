@@ -130,7 +130,7 @@ public class PlaceSearchService {
     /** Проверяем место до блокировки поездки. В транзакции остаётся только запись. */
     public PointResponse addPlaceToDay(Long userId, Long tripId, Long dayId, AddPlaceRequest request) {
         Trip trip = tripService.getOwnedEditable(userId, tripId);
-        if (trip.getLogistics()!=null) throw new ru.shturmanai.exception.ConflictException("Добавление точки без расписания недоступно при настроенной логистике");
+        if (trip.getLogistics()!=null || trip.getDailyPlanning()!=null) throw new ru.shturmanai.exception.ConflictException("Добавление точки без расписания недоступно при настроенных дневных ограничениях");
         dayPlanRepository.findByIdAndTripId(dayId, tripId)
                 .orElseThrow(() -> new NotFoundException("День не найден"));
         if (request.name() == null || request.name().isBlank())

@@ -23,5 +23,23 @@ public record BudgetBreakdown(String currency,int adults,int children,BigDecimal
                           BigDecimal rate,PriceTerms.Unit unit,BigDecimal childRate,PriceTerms.Quality quality,
                           CostSource source,String reference,LocalDate checkedOn,BigDecimal knownSubtotal,
                           int confirmedParts,int approximateParts,int unknownParts,
-                          BigDecimal paid,boolean settled,BigDecimal unpaidKnown,int remainingUnknownParts) {}
+                          BigDecimal paid,boolean settled,BigDecimal unpaidKnown,int remainingUnknownParts,
+                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                          ru.shturmanai.ai.DailyPlanningSettings.MealKind meal,
+                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                          java.time.LocalTime mealStart) {
+        public Article(Long pointId,Long dayId,BudgetArticleKind kind,BudgetCategory category,String name,
+                       BigDecimal rate,PriceTerms.Unit unit,BigDecimal childRate,PriceTerms.Quality quality,
+                       CostSource source,String reference,LocalDate checkedOn,BigDecimal knownSubtotal,
+                       int confirmedParts,int approximateParts,int unknownParts,BigDecimal paid,boolean settled,
+                       BigDecimal unpaidKnown,int remainingUnknownParts) {
+            this(pointId,dayId,kind,category,name,rate,unit,childRate,quality,source,reference,checkedOn,knownSubtotal,
+                    confirmedParts,approximateParts,unknownParts,paid,settled,unpaidKnown,remainingUnknownParts,null,null);
+        }
+        public Article withMeal(ru.shturmanai.ai.DailyAgenda.Block block) {
+            return new Article(pointId,dayId,kind,category,name,rate,unit,childRate,quality,source,reference,checkedOn,
+                    knownSubtotal,confirmedParts,approximateParts,unknownParts,paid,settled,unpaidKnown,remainingUnknownParts,
+                    block.meal(),block.start());
+        }
+    }
 }

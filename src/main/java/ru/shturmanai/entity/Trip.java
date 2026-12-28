@@ -72,6 +72,17 @@ public class Trip {
     public String getLogistics() { return logistics; }
     public void setLogistics(String logistics) { this.logistics = logistics; }
 
+    @Column(name = "daily_planning", columnDefinition = "TEXT")
+    private String dailyPlanning;
+    @Column(name = "daily_agenda", columnDefinition = "TEXT")
+    private String dailyAgenda;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public String getDailyPlanning() { return dailyPlanning; }
+    public void setDailyPlanning(String value) { dailyPlanning=value; }
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public String getDailyAgenda() { return dailyAgenda; }
+    public void setDailyAgenda(String value) { dailyAgenda=value; }
+
     @Column(name = "max_daily_walking_km", nullable = false)
     private int maxDailyWalkingKm = 10;
     public int getMaxDailyWalkingKm() { return maxDailyWalkingKm; }

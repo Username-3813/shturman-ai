@@ -7,16 +7,21 @@ import java.util.List;
 
 /** Снимок ограничений для конкретной задачи. Все часы локальные для города поездки. */
 public record PlanningConstraints(LocalTime arrivalTime, LocalTime departureTime,
-                                  List<String> requiredIds, boolean allowRevisit, TripLogistics logistics) {
+                                  List<String> requiredIds, boolean allowRevisit, TripLogistics logistics, DailyPlanningSettings dailyPlanning) {
     public static final PlanningConstraints DEFAULT = new PlanningConstraints(null, null, List.of(), false);
 
     public PlanningConstraints(LocalTime arrivalTime, LocalTime departureTime, List<String> requiredIds, boolean allowRevisit) {
-        this(arrivalTime, departureTime, requiredIds, allowRevisit, null);
+        this(arrivalTime, departureTime, requiredIds, allowRevisit, null,null);
+    }
+
+    public PlanningConstraints(LocalTime arrivalTime,LocalTime departureTime,List<String> requiredIds,boolean allowRevisit,TripLogistics logistics) {
+        this(arrivalTime,departureTime,requiredIds,allowRevisit,logistics,null);
     }
 
     public PlanningConstraints {
         requiredIds = requiredIds == null ? List.of() : List.copyOf(requiredIds);
         if (logistics != null) logistics = logistics.withoutLabels();
+        if(dailyPlanning!=null) dailyPlanning=dailyPlanning.snapshot();
     }
 
     public int start(LocalDate day, LocalDate firstDay) {

@@ -19,8 +19,15 @@ public record GenerateItineraryRequest(
         PreferencesRequest preferences,
         @Valid @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) PlanningRequest planning,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean useTravelerProfile
+        Boolean useTravelerProfile,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        ru.shturmanai.ai.DailyPlanningSettings dailyPlanning
 ) {
+
+    public GenerateItineraryRequest(Boolean regenerate, Long expectedRouteVersion, PreferencesRequest preferences,
+                                    PlanningRequest planning, Boolean useTravelerProfile) {
+        this(regenerate,expectedRouteVersion,preferences,planning,useTravelerProfile,null);
+    }
 
     public GenerateItineraryRequest(Boolean regenerate, Long expectedRouteVersion, PreferencesRequest preferences) {
         this(regenerate, expectedRouteVersion, preferences, null, null);

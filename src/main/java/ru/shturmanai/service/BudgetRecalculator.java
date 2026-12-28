@@ -109,7 +109,7 @@ public class BudgetRecalculator {
             if(c.exceedsLimit()) warnings.add("CATEGORY_LIMIT_EXCEEDED: "+e.getKey().name());
         }
         if(capSum.compareTo(total)>0) warnings.add("CATEGORY_LIMITS_ABOVE_TOTAL: сумма лимитов категорий больше общего бюджета");
-        warnings.add("Проживание и билеты до города не входят в расчёт (ФТ-070)");
+        warnings.add("Бюджет маршрута включает питание, городской транспорт, входные билеты и развлечения. Проживание и билеты до города и обратно не входят в расчёт.");
         return List.copyOf(warnings);
     }
 

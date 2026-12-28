@@ -3,6 +3,8 @@ package ru.shturmanai.service;
 import ru.shturmanai.dto.response.BudgetBreakdown;
 import ru.shturmanai.dto.response.BudgetBreakdown.*;
 import ru.shturmanai.entity.*;
+import ru.shturmanai.ai.DailyAgenda;
+import ru.shturmanai.ai.DailyPlanningSettings;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
@@ -70,8 +72,24 @@ public final class BudgetMath {
             if (linked) payments.merge(new Key(p.getId(),kind),new Payment(amount,expense.isSettlesArticle()),Payment::plus);
         }
         List<Article> articles=new ArrayList<>();
+        Map<String,DailyAgenda.Block> venueMeals=new HashMap<>();
+        for(var day:DailyAgenda.read(trip.getDailyAgenda())) {
+            for(String warning:day.schedule().warnings()) if(warning.startsWith("MEAL_NOT_PLANNED: ")) {
+                var kind=DailyPlanningSettings.MealKind.valueOf(warning.substring("MEAL_NOT_PLANNED: ".length()));
+                articles.add(mealArticle(trip,null,day.dayId(),new DailyAgenda.Block(DailyAgenda.Kind.MEAL_BREAK,kind,null,null,null,null),Map.of()));
+            }
+            for(var block:day.schedule().blocks()) {
+            if(block.kind()==DailyAgenda.Kind.MEAL_BREAK)
+                articles.add(mealArticle(trip,null,day.dayId(),block,Map.of()));
+            else if(block.kind()==DailyAgenda.Kind.MEAL_VENUE)
+                venueMeals.put(day.dayId()+":"+block.pointOrder(),block);
+            }
+        }
         for (var point:points) {
-            articles.add(article(trip,point,BudgetArticleKind.VISIT,payments));
+            var visit=article(trip,point,BudgetArticleKind.VISIT,payments);
+            var meal=venueMeals.get(point.getDayPlanId()+":"+point.getOrderIndex());
+            articles.add(meal!=null && meal.averagePerPerson()!=null && visit.quality()==PriceTerms.Quality.UNKNOWN
+                    ?mealArticle(trip,point,point.getDayPlanId(),meal,payments):meal==null?visit:visit.withMeal(meal));
             if(point.getTransportMode()!=null) articles.add(article(trip,point,BudgetArticleKind.TRANSPORT,payments));
         }
         // Boundary legs have no route-point ID. Never label an unconfirmed price as free.
@@ -101,6 +119,19 @@ public final class BudgetMath {
                 sum.unpaid,sum.fact,sum.forecast(),categoryView,dayView,List.copyOf(articles));
     }
 
+    private static Article mealArticle(Trip trip,RoutePoint point,Long day,DailyAgenda.Block meal,Map<Key,Payment> payments) {
+        BigDecimal rate=meal.averagePerPerson();
+        BigDecimal subtotal=rate==null?ZERO:money(rate.multiply(BigDecimal.valueOf((long)trip.getAdultsCount()+trip.getChildrenCount())));
+        var payment=point==null?new Payment(ZERO,false):payments.getOrDefault(new Key(point.getId(),BudgetArticleKind.VISIT),new Payment(ZERO,false));
+        Long id=point==null?null:point.getId();
+        int unknown=rate==null?1:0;
+        return new Article(id,day,BudgetArticleKind.VISIT,BudgetCategory.FOOD,
+                point==null?"Питание: "+meal.meal()+(meal.start()==null?" (не запланировано)":" "+meal.start()):point.getName(),rate,PriceTerms.Unit.PER_PERSON,
+                rate,rate==null?PriceTerms.Quality.UNKNOWN:PriceTerms.Quality.APPROXIMATE,rate==null?null:CostSource.ESTIMATE,
+                null,null,subtotal,0,rate==null?0:1,unknown,payment.amount(),payment.settled(),
+                payment.settled()?ZERO:subtotal.subtract(payment.amount()).max(ZERO),payment.settled()?0:unknown,meal.meal(),meal.start());
+    }
+
     private static Article unknownBoundary(String name) {
         return new Article(null,null,BudgetArticleKind.TRANSPORT,BudgetCategory.TRANSPORT,name,null,
                 PriceTerms.Unit.PER_GROUP,null,PriceTerms.Quality.UNKNOWN,null,null,null,ZERO,0,0,1,
@@ -126,7 +157,16 @@ public final class BudgetMath {
             known=1;
             subtotal=money(terms.getUnit()==PriceTerms.Unit.PER_GROUP?rate:rate.multiply(BigDecimal.valueOf(trip.getAdultsCount())));
             if (terms.getUnit()==PriceTerms.Unit.PER_PERSON && trip.getChildrenCount()>0) {
-                if (terms.getChildRate()==null) unknown++;
+                var tiers=terms.getAgeRates();
+                if(!tiers.isEmpty()) {
+                    var daily=DailyPlanningSettings.read(trip.getDailyPlanning());
+                    for(int i=0;i<trip.getChildrenCount();i++) {
+                        Integer age=daily!=null && daily.children().size()==trip.getChildrenCount()?daily.children().get(i).age():null;
+                        var tier=tiers.stream().filter(t->t.covers(age)).findFirst().orElse(null);
+                        if(tier==null) unknown++;
+                        else {known++; subtotal=subtotal.add(money(tier.amount()));}
+                    }
+                } else if (terms.getChildRate()==null) unknown++;
                 else { known++; subtotal=subtotal.add(money(terms.getChildRate().multiply(BigDecimal.valueOf(trip.getChildrenCount())))); }
             }
         }

@@ -53,7 +53,7 @@ public class CatalogPointWriter {
                                   AddPlaceRequest request, CatalogPlace verified) {
         Trip trip = trips.lockOwnedEditable(userId, tripId);
         CatalogPointService.checkVersion(trip, expectedVersion);
-        if (trip.getLogistics()!=null) throw new ConflictException("Добавление точки без расписания недоступно при настроенной логистике");
+        if (trip.getLogistics()!=null || trip.getDailyPlanning()!=null) throw new ConflictException("Добавление точки без расписания недоступно при настроенных дневных ограничениях");
         DayPlan day = days.findByIdAndTripId(dayId, tripId).orElseThrow(() -> new NotFoundException("День не найден"));
         if (verified == null && request.externalId() != null && !request.externalId().isBlank())
             throw new BadRequestException("Место не подтверждено каталогом");
@@ -148,7 +148,8 @@ public class CatalogPointWriter {
         int startLimit = window.start(day.getDate(), trip.getStartDate());
         int endLimit = window.end(day.getDate(), trip.getEndDate());
         if (startLimit >= endLimit) throw new ConflictException("Нет доступного окна планирования в этот день");
-        int duration = planner.durationOf(catalog);
+        var dailyRequest=DailyPlanningService.request(trip,profiles.current());
+        int duration = ru.shturmanai.ai.DailyAgenda.visitDuration(dailyRequest,planner.typeOf(catalog),planner.durationOf(catalog));
         int startMinute = old.getStartTime().toSecondOfDay() / 60;
         int newEndMinute = startMinute + duration;
         if (newEndMinute > old.getEndTime().toSecondOfDay() / 60 || newEndMinute > endLimit
@@ -207,6 +208,7 @@ public class CatalogPointWriter {
         old.setCurrency(trip.getCurrency());
         setTransport(old, incoming);
         if (outgoing != null) setTransport(ordered.get(index + 1), outgoing);
+        DailyPlanningService.requireUnchanged(trip,day,ordered,dailyRequest);
         trip.touchRoute();
         points.flush();
         budget.recalculate(tripId, false);

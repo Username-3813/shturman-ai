@@ -3,6 +3,7 @@ package ru.shturmanai.service;
 import ru.shturmanai.ai.Pace;
 import ru.shturmanai.ai.PlanningConstraints;
 import ru.shturmanai.ai.TripLogistics;
+import ru.shturmanai.ai.DailyPlanningSettings;
 import ru.shturmanai.ai.CatalogCandidates;
 import ru.shturmanai.repository.RoutePointRepository;
 import ru.shturmanai.ai.PacePolicy;
@@ -123,9 +124,14 @@ public class AiJobService {
         if (required.size() > CatalogCandidates.MAX_CANDIDATES || required.stream().anyMatch(
                 id -> id == null || !id.matches("[A-Za-z0-9_:@.-]{1,128}")))
             throw new BadRequestException("Некорректный набор обязательных мест");
+        var daily=request!=null && request.dailyPlanning()!=null?request.dailyPlanning():DailyPlanningSettings.read(trip.getDailyPlanning());
+        if(daily!=null) {
+            try {daily.validateChildren(trip.getChildrenCount());}
+            catch(IllegalArgumentException ex) {throw new BadRequestException(ex.getMessage());}
+        }
         var constraints = new PlanningConstraints(arrival, departure, List.copyOf(required),
-                planning != null && Boolean.TRUE.equals(planning.allowRevisit()), logistics);
-        if (constraints.logistics()!=null) {
+                planning != null && Boolean.TRUE.equals(planning.allowRevisit()), logistics,daily);
+        if (constraints.logistics()!=null || daily!=null) {
             try { constraints.validateWindow(trip.getStartDate(),trip.getEndDate()); }
             catch (IllegalArgumentException e) { throw new BadRequestException(e.getMessage()); }
         }
@@ -217,7 +223,7 @@ public class AiJobService {
                 trip.getAdultsCount(), trip.getChildrenCount(), trip.getCurrency(), trip.getInterests(),
                 new RoutePreferences(pace, trip.getChildrenCount() > 0, trip.getMaxDailyWalkingKm(),
                         trip.getTransportPreference(), PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
-                true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false, TripLogistics.read(trip.getLogistics())),
+                true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false, TripLogistics.read(trip.getLogistics()),DailyPlanningSettings.read(trip.getDailyPlanning())),
                 new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()))
                 .withTravelerProfileUsage(request.useTravelerProfile())
                 .withPlannerProfile(plannerProfiles.current());

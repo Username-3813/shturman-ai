@@ -73,9 +73,10 @@ public class ServerRulesRouteBuilder {
         warnings.add("COST_UNKNOWN: цены посещений и переездов не подтверждены");
         warnings.add("TIME_ESTIMATED: длительность и время переездов оценены, точные транспортные маршруты не проверены");
 
-        if (request.constraints().logistics()!=null) {
+        if (request.constraints().dailyPlanning()!=null) request.constraints().dailyPlanning().validateChildren(request.childrenCount());
+        if (request.constraints().logistics()!=null || request.constraints().dailyPlanning()!=null) {
             request.constraints().validateWindow(request.startDate(),request.endDate());
-            warnings.add("BOUNDARY_COST_UNKNOWN: стоимость граничных переездов не рассчитана");
+            if(request.constraints().logistics()!=null) warnings.add("BOUNDARY_COST_UNKNOWN: стоимость граничных переездов не рассчитана");
         }
         for (int dayIndex = 0; dayIndex < days; dayIndex++) {
             LocalDate date = request.startDate().plusDays(dayIndex);
@@ -88,6 +89,11 @@ public class ServerRulesRouteBuilder {
             int target = Math.min(policy.maxPointsPerDay(), Math.max(required.size(),
                     (int) Math.ceil((double) pool.size() / (days - dayIndex))));
             List<PlannedPoint> planned = planDay(pool, policy, request, target, date, required);
+            if(request.constraints().dailyPlanning()!=null) {
+                var schedule=agenda(request,date,planned);
+                if(!schedule.feasible()) throw new AiResponseException("FAMILY_WINDOW_CONFLICT");
+                schedule.warnings().forEach(w->warnings.add(date+": "+w));
+            }
             for (PlannedPoint point : planned) {
                 required.remove(point.place().externalId());
                 if (!CatalogOpeningHours.known(point.place().openingHours(), date))
@@ -109,10 +115,11 @@ public class ServerRulesRouteBuilder {
     }
 
     public static PacePolicy policy(RouteGenerationRequest request) {
-        return request.preferences() != null && request.preferences().pacePolicy() != null
+        var base=request.preferences() != null && request.preferences().pacePolicy() != null
                 ? request.preferences().pacePolicy()
-                : PacePolicy.of(request.preferences() == null ? Pace.MODERATE : request.preferences().pace(),
-                        null, null);
+                : PacePolicy.of(request.preferences() == null ? Pace.MODERATE : request.preferences().pace(),null,null);
+        var family=DailyAgenda.family(request);
+        return family==null?base:new PacePolicy(Math.min(base.maxPointsPerDay(),family.maxVisits()),base.bufferMinutes(),base.maxTransferMinutes());
     }
 
     public static int minimumPoints(RouteGenerationRequest request) {
@@ -247,8 +254,11 @@ public class ServerRulesRouteBuilder {
         BigDecimal prevLon = origin==null?request.longitude():origin.longitude();
         double walkingKm = 0;
         RoutePreferences prefs = request.preferences();
+        var family=DailyAgenda.family(request);
 
         while (result.size() < target && !pool.isEmpty()) {
+            var prior=request.constraints().dailyPlanning()==null?null:agenda(request,date,result);
+            int priorMeals=prior==null?0:prior.mealCount();
             ScoredPlace chosen = null;
             TransportEstimate chosenTransport = null;
             int chosenStart = 0;
@@ -256,34 +266,70 @@ public class ServerRulesRouteBuilder {
             double chosenWalkKm = 0;
             // Приоритет обязательным местам; обычные кандидаты не занимают их слоты.
             var ordered = rank(pool,request,date,prevLat,prevLon,result.stream().map(PlannedPoint::place).toList());
-            ordered.sort(Comparator.comparing(p -> !required.contains(p.place().externalId())));
+            int currentCursor=cursor;
+            boolean upcomingMeal=request.constraints().dailyPlanning()!=null && request.constraints().dailyPlanning().meals().stream()
+                    .anyMatch(m->m.mode()==DailyPlanningSettings.MealMode.VENUE && (m.preferences()==null || m.preferences().isBlank())
+                        && DailyAgenda.minute(m.windowStart())<=currentCursor+60 && DailyAgenda.minute(m.windowEnd())>currentCursor
+                        && prior.blocks().stream().noneMatch(b->b.kind()==DailyAgenda.Kind.MEAL_VENUE && b.meal()==m.kind()));
+            ordered.sort(Comparator.<ScoredPlace,Boolean>comparing(p -> !required.contains(p.place().externalId()))
+                    .thenComparing(p->!upcomingMeal || !"FOOD".equals(typeOf(p.place()))));
             for (ScoredPlace candidate : ordered) {
                 double distance = haversineKm(prevLat, prevLon, candidate.place().latitude(), candidate.place().longitude());
                 TransportEstimate transport = result.isEmpty() && origin==null
                         ? new TransportEstimate(null,0,true) : preferredTransport(distance, prefs);
-                if (transport.minutes() > policy.maxTransferMinutes()) continue;
+                if (transport.minutes() > policy.maxTransferMinutes()
+                        || (family!=null && "WALK".equals(transport.mode()) && transport.minutes()>family.maxContinuousWalkMinutes())) continue;
                 double walkKm = "WALK".equals(transport.mode()) ? distance * DETOUR_COEFF : 0;
                 if (prefs != null && prefs.maxDailyWalkingKm() > 0
                         && walkingKm + walkKm > prefs.maxDailyWalkingKm()) continue;
-                int start = cursor + transport.minutes() + (result.isEmpty() ? 0 : policy.bufferMinutes());
-                int duration = durationOf(candidate.place());
-                start = CatalogOpeningHours.earliest(candidate.place().openingHours(), date, start, duration, dayEnd);
-                if (start < 0) continue;
-                int end = start + duration;
+                String type=typeOf(candidate.place());
+                int start = cursor + transport.minutes() + DailyAgenda.restAfterWalk(family,transport.mode())
+                        + (result.isEmpty() ? 0 : policy.bufferMinutes());
+                int duration = DailyAgenda.visitDuration(request,type,durationOf(candidate.place()));
                 var exit = BoundaryLegs.estimate(destination,candidate.place().latitude(),candidate.place().longitude(),prefs);
-                if (!BoundaryLegs.fits(exit,dayEnd-end,policy,prefs,walkingKm+walkKm)) continue;
-                // Highest-ranked feasible candidate, mandatory first. No nearest-only shortcut that hides weight changes.
-                chosen=candidate;
-                chosenTransport=transport;
-                chosenStart=start;
-                chosenEnd=end;
-                chosenWalkKm=walkKm;
-                break;
+                boolean mandatory=required.contains(candidate.place().externalId());
+                int visitLimit=dayEnd;
+                if(!mandatory && "FOOD".equals(type) && request.constraints().dailyPlanning()!=null) {
+                    if(!CatalogOpeningHours.known(candidate.place().openingHours(),date)) continue;
+                    int earliest=start;
+                    var meal=request.constraints().dailyPlanning().meals().stream()
+                            .filter(m->m.mode()==DailyPlanningSettings.MealMode.VENUE && (m.preferences()==null || m.preferences().isBlank())
+                                && Math.max(earliest,DailyAgenda.minute(m.windowStart()))+m.durationMinutes()<=Math.min(dayEnd,DailyAgenda.minute(m.windowEnd()))
+                                && prior.blocks().stream().noneMatch(b->b.kind()==DailyAgenda.Kind.MEAL_VENUE && b.meal()==m.kind()))
+                            .min(Comparator.comparing(DailyPlanningSettings.Meal::windowStart)).orElse(null);
+                    if(meal==null) continue;
+                    start=Math.max(start,DailyAgenda.minute(meal.windowStart()));
+                    duration=meal.durationMinutes();
+                    visitLimit=Math.min(dayEnd,DailyAgenda.minute(meal.windowEnd()));
+                }
+                // Search later slots when a meal would be displaced; bounded by the local day.
+                for (int attempt=start; attempt+duration<=visitLimit; attempt++) {
+                    start=CatalogOpeningHours.earliest(candidate.place().openingHours(),date,attempt,duration,visitLimit);
+                    if(start<0) break;
+                    int end=start+duration;
+                    if(!BoundaryLegs.fits(exit,dayEnd-end,policy,prefs,walkingKm+walkKm)) break;
+                    if(request.constraints().dailyPlanning()!=null) {
+                        var trial=new ArrayList<>(result);
+                        trial.add(new PlannedPoint(candidate.place(),LocalTime.ofSecondOfDay(start*60L),
+                                LocalTime.ofSecondOfDay(end*60L),duration,transport));
+                        var schedule=agenda(request,date,trial);
+                        boolean foodAssigned=schedule.blocks().stream().anyMatch(b->b.kind()==DailyAgenda.Kind.MEAL_VENUE
+                                && java.util.Objects.equals(b.pointOrder(),trial.size()));
+                        if(!schedule.feasible()) break;
+                        if(!mandatory && (schedule.mealCount()<priorMeals
+                                || ("FOOD".equals(type) && !foodAssigned))) {
+                            attempt=start; continue;
+                        }
+                    }
+                    chosen=candidate;chosenTransport=transport;chosenStart=start;chosenEnd=end;chosenWalkKm=walkKm;
+                    break;
+                }
+                if(chosen!=null) break;
             }
             if (chosen == null) break;
             result.add(new PlannedPoint(chosen.place(), LocalTime.ofSecondOfDay(chosenStart * 60L),
                     LocalTime.ofSecondOfDay(chosenEnd * 60L), chosenEnd - chosenStart, chosenTransport));
-            cursor = chosenEnd;
+            cursor = chosenEnd+DailyAgenda.restAfterWalk(family,typeOf(chosen.place()));
             walkingKm += chosenWalkKm;
             prevLat = chosen.place().latitude();
             prevLon = chosen.place().longitude();
@@ -291,6 +337,21 @@ public class ServerRulesRouteBuilder {
             pool.removeIf(p->p.externalId().equals(selectedId));
         }
         return result;
+    }
+
+    private DailyAgenda.Schedule agenda(RouteGenerationRequest request,LocalDate date,List<PlannedPoint> points) {
+        List<DailyAgenda.Slot> slots=new ArrayList<>();
+        for(int i=0;i<points.size();i++) {
+            var p=points.get(i);
+            slots.add(new DailyAgenda.Slot(i+1,typeOf(p.place()),DailyAgenda.minute(p.start()),DailyAgenda.minute(p.end()),
+                    p.transport().mode(),p.transport().minutes(),CatalogOpeningHours.known(p.place().openingHours(),date)));
+        }
+        var last=points.isEmpty()?null:points.getLast().place();
+        var exit=last==null?new BoundaryLegs.Estimate(null,0,0):BoundaryLegs.estimate(
+                request.constraints().destination(date,request.endDate()),last.latitude(),last.longitude(),request.preferences());
+        return DailyAgenda.evaluate(request.constraints().dailyPlanning(),DailyAgenda.family(request),
+                request.constraints().start(date,request.startDate()),request.constraints().end(date,request.endDate()),
+                slots,exit.mode(),exit.minutes());
     }
 
     public TransportEstimate preferredTransport(double km, RoutePreferences prefs) {
