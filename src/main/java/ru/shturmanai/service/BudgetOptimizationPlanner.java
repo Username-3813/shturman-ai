@@ -34,7 +34,7 @@ public final class BudgetOptimizationPlanner {
         var all=days.stream().flatMap(d->d.points().stream()).toList();
         var before=BudgetMath.calculate(trip,all,expenses,limits);
         var total=BudgetMath.money(trip.getBudget());
-        var articleMap=before.articles().stream().collect(Collectors.groupingBy(BudgetBreakdown.Article::pointId));
+        var articleMap=before.articles().stream().filter(a->a.pointId()!=null).collect(Collectors.groupingBy(BudgetBreakdown.Article::pointId));
         Set<Long> ids=all.stream().map(RoutePoint::getId).collect(Collectors.toSet());
         int[] allowed=new int[days.size()], selected=new int[days.size()];
         List<BlockedTail> blocked=new ArrayList<>();
@@ -42,7 +42,7 @@ public final class BudgetOptimizationPlanner {
         if (excess.signum()>0) {
             for (int i=0;i<days.size();i++) {
                 var day=days.get(i);
-                if (!day.date().isAfter(today) || day.date().isBefore(trip.getStartDate())
+                if (trip.getLogistics()!=null || !day.date().isAfter(today) || day.date().isBefore(trip.getStartDate())
                         || day.date().isAfter(trip.getEndDate()) || !validOrder(day.points())) continue;
                 // Никогда не опустошаем день, не удаляем место в середине расписания.
                 for (int k=1;k<day.points().size() && k<=maxSkips;k++) {
@@ -99,6 +99,7 @@ public final class BudgetOptimizationPlanner {
                 removals.isEmpty()?Status.NO_SAFE_CHANGES:excess.signum()==0?Status.KNOWN_LIMITS_MET:Status.PARTIAL_SAVINGS;
         List<String> warnings=new ArrayList<>();
         warnings.add("Предлагаются только исключения необязательных последних посещений будущих дней. Цены оставшихся мест и их переезды не меняются.");
+        if (trip.getLogistics()!=null) warnings.add("BOUNDARY_OPTIMIZATION_UNAVAILABLE: автоматическое исключение мест отключено для маршрута с граничными переездами.");
         warnings.add("Возвратный переезд не входит в расчёт; экономия относится к учтённым статьям, а не гарантированной итоговой стоимости.");
         if (!after.forecastComplete()) warnings.add("FORECAST_INCOMPLETE: неизвестные суммы или расходы в другой валюте не позволяют гарантировать соблюдение бюджета.");
         if (before.approximateParts()>0) warnings.add("COST_APPROXIMATE: часть плановых сумм приблизительная.");

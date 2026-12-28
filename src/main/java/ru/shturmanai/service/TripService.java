@@ -222,6 +222,12 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
         trip.setTitle(title);
     }
 
+    if (trip.getLogistics()!=null && (request.city()!=null || request.startDate()!=null || request.endDate()!=null))
+        throw new ConflictException("Сначала сбрось приватные параметры проживания и переездов");
+    if (trip.getLogistics()!=null && dayPlanRepository.existsByTripId(tripId)
+            && (request.pace()!=null || request.paceSettings()!=null || request.transportPreference()!=null))
+        throw new ConflictException("Сначала сбрось логистику или перестрой маршрут с новыми параметрами");
+
     if (request.city() != null) {
         if (request.city().isBlank()) {
             throw new BadRequestException("Город не должен быть пустым");

@@ -2,6 +2,7 @@ package ru.shturmanai.service;
 
 import ru.shturmanai.ai.Pace;
 import ru.shturmanai.ai.PlanningConstraints;
+import ru.shturmanai.ai.TripLogistics;
 import ru.shturmanai.ai.CatalogCandidates;
 import ru.shturmanai.repository.RoutePointRepository;
 import ru.shturmanai.ai.PacePolicy;
@@ -111,8 +112,9 @@ public class AiJobService {
                 || p.getSource() == ru.shturmanai.entity.PointSource.USER || p.getSource() == ru.shturmanai.entity.PointSource.EXTERNAL))
             throw new ConflictException("Полное перестроение удалило бы защищённые точки. Используй частичное перестроение");
         var planning = request == null ? null : request.planning();
-        var arrival = planning == null ? trip.getArrivalTime() : planning.arrivalTime();
-        var departure = planning == null ? trip.getDepartureTime() : planning.departureTime();
+        var logistics=TripLogistics.read(trip.getLogistics());
+        var arrival = planning == null || (logistics!=null && planning.arrivalTime()==null) ? trip.getArrivalTime() : planning.arrivalTime();
+        var departure = planning == null || (logistics!=null && planning.departureTime()==null) ? trip.getDepartureTime() : planning.departureTime();
         if (trip.getStartDate().equals(trip.getEndDate()) && arrival != null && departure != null
                 && !arrival.isBefore(departure)) throw new BadRequestException("Время отъезда должно быть позже прибытия");
         var required = new java.util.LinkedHashSet<String>();
@@ -122,7 +124,11 @@ public class AiJobService {
                 id -> id == null || !id.matches("[A-Za-z0-9_:@.-]{1,128}")))
             throw new BadRequestException("Некорректный набор обязательных мест");
         var constraints = new PlanningConstraints(arrival, departure, List.copyOf(required),
-                planning != null && Boolean.TRUE.equals(planning.allowRevisit()));
+                planning != null && Boolean.TRUE.equals(planning.allowRevisit()), logistics);
+        if (constraints.logistics()!=null) {
+            try { constraints.validateWindow(trip.getStartDate(),trip.getEndDate()); }
+            catch (IllegalArgumentException e) { throw new BadRequestException(e.getMessage()); }
+        }
 
         // Этот endpoint заменяет весь маршрут, поэтому даже regenerate=true — FULL.
         java.time.LocalDate reservedDay = quotaService.reserveFullGeneration(userId);
@@ -211,7 +217,7 @@ public class AiJobService {
                 trip.getAdultsCount(), trip.getChildrenCount(), trip.getCurrency(), trip.getInterests(),
                 new RoutePreferences(pace, trip.getChildrenCount() > 0, trip.getMaxDailyWalkingKm(),
                         trip.getTransportPreference(), PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
-                true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false),
+                true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false, TripLogistics.read(trip.getLogistics())),
                 new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()))
                 .withTravelerProfileUsage(request.useTravelerProfile())
                 .withPlannerProfile(plannerProfiles.current());

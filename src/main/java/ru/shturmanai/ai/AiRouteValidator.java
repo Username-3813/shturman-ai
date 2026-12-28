@@ -151,6 +151,8 @@ public class AiRouteValidator {
                     || day.points().size() > policy.maxPointsPerDay()) throw invalidCatalog();
             List<ValidPoint> points = new ArrayList<>();
             ValidPoint previous = null;
+            var planner=new ServerRulesRouteBuilder();
+            double walking=0;
             for (var dto : day.points()) {
                 if (dto == null || dto.dgisId() == null) throw invalidCatalog();
                 CatalogPlace candidate = candidates.get(dto.dgisId());
@@ -173,14 +175,29 @@ public class AiRouteValidator {
                                 endMinute - startMinute, endMinute) != startMinute) throw invalidCatalog();
                 if (previous == null) {
                     if (dto.transportFromPrevious() != null) throw invalidCatalog();
+                    if (request.constraints().logistics()!=null) {
+                        var origin=request.constraints().origin(date,request.startDate(),request.latitude(),request.longitude());
+                        var leg=BoundaryLegs.estimate(origin,point.latitude(),point.longitude(),request.preferences());
+                        if (!BoundaryLegs.fits(leg,startMinute-request.constraints().start(date,request.startDate()),policy,request.preferences(),0))
+                            throw invalidCatalog();
+                        walking+=leg.walkingKm();
+                    }
                 } else {
                     if (point.transportFromPrevious() == null
                             || point.transportFromPrevious().minutes() > policy.maxTransferMinutes()
                             || Duration.between(previous.end(), point.start()).toMinutes()
                                 < policy.bufferMinutes() + point.transportFromPrevious().minutes()) throw invalidCatalog();
+                    if (request.constraints().logistics()!=null && point.transportFromPrevious().mode()==TransportMode.WALK)
+                        walking+=planner.haversineKm(previous.latitude(),previous.longitude(),point.latitude(),point.longitude())*1.3;
                 }
                 points.add(point);
                 previous = point;
+            }
+            if (previous!=null && request.constraints().logistics()!=null) {
+                var destination=request.constraints().destination(date,request.endDate());
+                var leg=BoundaryLegs.estimate(destination,previous.latitude(),previous.longitude(),request.preferences());
+                if (!BoundaryLegs.fits(leg,request.constraints().end(date,request.endDate())-previous.end().toSecondOfDay()/60,
+                        policy,request.preferences(),walking)) throw invalidCatalog();
             }
             if (points.size() < ServerRulesRouteBuilder.minimumPoints(request))
                 problems.add("FEW_PLACES: " + date + ", мест: " + points.size());
@@ -188,7 +205,8 @@ public class AiRouteValidator {
         }
         if (!used.containsAll(request.constraints().requiredIds()))
             throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED: обязательное место отсутствует в плане");
-        if (used.isEmpty()) throw new AiResponseException("NO_SCHEDULABLE_PLACES: нет мест, подходящих по темпу и времени");
+        if (used.isEmpty()) throw new AiResponseException("NO_SCHEDULABLE_PLACES: нет мест, подходящих по темпу и времени"
+                + (request.constraints().logistics()!=null ? ". Проверь граничные переезды и запасы времени" : ""));
         return new ValidatedRoute(List.copyOf(days), List.copyOf(warnings), List.copyOf(problems));
     }
 

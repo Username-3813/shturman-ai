@@ -469,6 +469,57 @@ class GenerationQueueIntegrationTest {
                 """, Long.class, user);
     }
 
+    @Test
+    void privateLogisticsPersistAndAreOwnerOnlyAndStampedIntoJob() {
+        long owner=user(), member=user(), stranger=user(), trip=trip(owner);
+        joinTrip(owner,trip,member);
+        var service=app.getBean(ru.shturmanai.service.TripLogisticsService.class);
+        var first=LocalDate.of(2027,5,10);
+        var pos=new ru.shturmanai.ai.TripLogistics.Position(new java.math.BigDecimal("55.79"),
+                new java.math.BigDecimal("49.10"),"PRIVATE-LODGING");
+        var logistics=new ru.shturmanai.ai.TripLogistics(
+                new ru.shturmanai.ai.TripLogistics.Endpoint(pos,30),null,
+                List.of(new ru.shturmanai.ai.TripLogistics.Stay(first,first.plusDays(1),pos,true,true)));
+        long prior=routeVersion(trip);
+        var saved=service.save(owner,trip,new ru.shturmanai.service.TripLogisticsService.Update(
+                prior,LocalTime.of(10,0),null,logistics));
+        assertEquals(routeVersion(trip),saved.routeVersion());
+        assertTrue(saved.routeVersion()>prior);
+        assertEquals(LocalTime.of(10,30),saved.days().getFirst().windowStart());
+        assertEquals(logistics,service.get(owner,trip).logistics());
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->service.get(member,trip));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.get(stranger,trip));
+        assertThrows(RouteChangedException.class,()->service.save(owner,trip,
+                new ru.shturmanai.service.TripLogisticsService.Update(prior,null,null,null)));
+        var job=itinerary.startGeneration(owner,trip,new GenerateItineraryRequest(false,null,null),key());
+        String payload=jobs.getOwned(owner,job.jobId()).getRequestPayload();
+        assertFalse(payload.contains("PRIVATE-LODGING"));
+        var request=app.getBean(tools.jackson.databind.json.JsonMapper.class)
+                .readValue(payload,ru.shturmanai.ai.RouteGenerationRequest.class);
+        assertEquals(30,request.constraints().logistics().arrival().reserveMinutes());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.save(owner,trip,
+                new ru.shturmanai.service.TripLogisticsService.Update(routeVersion(trip),null,null,null)));
+    }
+
+    @Test
+    void invalidReserveWindowRejectedBeforeConsumingQuota() {
+        long owner=user(), trip=trip(owner);
+        jdbc.update("UPDATE trips SET end_date=start_date WHERE id=?",trip);
+        var service=app.getBean(ru.shturmanai.service.TripLogisticsService.class);
+        var pos=new ru.shturmanai.ai.TripLogistics.Position(new java.math.BigDecimal("55.79"),
+                new java.math.BigDecimal("49.10"),null);
+        var logistics=new ru.shturmanai.ai.TripLogistics(
+                new ru.shturmanai.ai.TripLogistics.Endpoint(pos,30),
+                new ru.shturmanai.ai.TripLogistics.Endpoint(pos,60),List.of());
+        service.save(owner,trip,new ru.shturmanai.service.TripLogisticsService.Update(routeVersion(trip),
+                LocalTime.of(10,0),LocalTime.of(19,0),logistics));
+        var request=new GenerateItineraryRequest(false,null,null,
+                new GenerateItineraryRequest.PlanningRequest(LocalTime.of(12,0),LocalTime.of(13,0),List.of(),false));
+        assertThrows(BadRequestException.class,()->itinerary.startGeneration(owner,trip,request,key()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM ai_generation_jobs WHERE trip_id=?",Integer.class,trip));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM usage_counters WHERE subject_id=?",Integer.class,owner));
+    }
+
     private ru.shturmanai.service.BudgetService tripBudget() {
         return app.getBean(ru.shturmanai.service.BudgetService.class);
     }

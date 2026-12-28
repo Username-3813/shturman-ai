@@ -74,6 +74,16 @@ public final class BudgetMath {
             articles.add(article(trip,point,BudgetArticleKind.VISIT,payments));
             if(point.getTransportMode()!=null) articles.add(article(trip,point,BudgetArticleKind.TRANSPORT,payments));
         }
+        // Boundary legs have no route-point ID. Never label an unconfirmed price as free.
+        var logistics=ru.shturmanai.ai.TripLogistics.read(trip.getLogistics());
+        if (logistics!=null && trip.getStartDate()!=null && trip.getEndDate()!=null) {
+            for (var date=trip.getStartDate(); !date.isAfter(trip.getEndDate()); date=date.plusDays(1)) {
+                if (logistics.origin(date,trip.getStartDate())!=null)
+                    articles.add(unknownBoundary("Дорога до первого посещения: "+date));
+                if (logistics.destination(date,trip.getEndDate())!=null)
+                    articles.add(unknownBoundary("Дорога после последнего посещения: "+date));
+            }
+        }
         for (var article:articles) {
             sum.add(article); categories.get(article.category()).add(article);
             days.computeIfAbsent(dayKey(article.dayId()),k->new Totals()).add(article);
@@ -89,6 +99,12 @@ public final class BudgetMath {
                 sum.confirmed,sum.approximate,sum.confirmedParts,sum.approximateParts,sum.unknown,sum.remainingUnknown,foreign,
                 percent,!articles.isEmpty() && sum.remainingUnknown==0 && foreign==0,
                 sum.unpaid,sum.fact,sum.forecast(),categoryView,dayView,List.copyOf(articles));
+    }
+
+    private static Article unknownBoundary(String name) {
+        return new Article(null,null,BudgetArticleKind.TRANSPORT,BudgetCategory.TRANSPORT,name,null,
+                PriceTerms.Unit.PER_GROUP,null,PriceTerms.Quality.UNKNOWN,null,null,null,ZERO,0,0,1,
+                ZERO,false,ZERO,1);
     }
 
     private static Article article(Trip trip,RoutePoint point,BudgetArticleKind kind,Map<Key,Payment> payments) {

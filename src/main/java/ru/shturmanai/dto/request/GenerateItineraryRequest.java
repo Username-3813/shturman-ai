@@ -30,7 +30,7 @@ public record GenerateItineraryRequest(
         this(regenerate, expectedRouteVersion, preferences, planning, null);
     }
 
-    /** Если planning передано, null часов снимает соответствующее ограничение. */
+    /** Если planning передано, null часов снимает ограничение в старом режиме; при настроенной логистике сохраняет часы поездки. */
     public record PlanningRequest(java.time.LocalTime arrivalTime, java.time.LocalTime departureTime,
             @jakarta.validation.constraints.Size(max = 72)
             java.util.List<@jakarta.validation.constraints.NotBlank

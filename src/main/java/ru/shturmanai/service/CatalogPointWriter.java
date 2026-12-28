@@ -4,6 +4,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.shturmanai.ai.PacePolicy;
 import ru.shturmanai.ai.PlanningConstraints;
+import ru.shturmanai.ai.TripLogistics;
+import ru.shturmanai.ai.BoundaryLegs;
 import ru.shturmanai.ai.RoutePreferences;
 import ru.shturmanai.ai.ServerRulesRouteBuilder;
 import ru.shturmanai.ai.TransportMode;
@@ -51,6 +53,7 @@ public class CatalogPointWriter {
                                   AddPlaceRequest request, CatalogPlace verified) {
         Trip trip = trips.lockOwnedEditable(userId, tripId);
         CatalogPointService.checkVersion(trip, expectedVersion);
+        if (trip.getLogistics()!=null) throw new ConflictException("Добавление точки без расписания недоступно при настроенной логистике");
         DayPlan day = days.findByIdAndTripId(dayId, tripId).orElseThrow(() -> new NotFoundException("День не найден"));
         if (verified == null && request.externalId() != null && !request.externalId().isBlank())
             throw new BadRequestException("Место не подтверждено каталогом");
@@ -141,7 +144,7 @@ public class CatalogPointWriter {
         RoutePreferences prefs = new RoutePreferences(trip.getPace(), trip.getChildrenCount() > 0,
                 trip.getMaxDailyWalkingKm(), trip.getTransportPreference(), policy);
         if (ordered.size() > policy.maxPointsPerDay()) throw new ConflictException("Превышен лимит точек в дне");
-        var window = new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false);
+        var window = new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false, TripLogistics.read(trip.getLogistics()));
         int startLimit = window.start(day.getDate(), trip.getStartDate());
         int endLimit = window.end(day.getDate(), trip.getEndDate());
         if (startLimit >= endLimit) throw new ConflictException("Нет доступного окна планирования в этот день");
@@ -154,7 +157,9 @@ public class CatalogPointWriter {
         LocalTime newEnd = LocalTime.ofSecondOfDay(newEndMinute * 60L);
 
         ServerRulesRouteBuilder.TransportEstimate incoming = null, outgoing = null;
-        BigDecimal previousLat = trip.getCityLatitude(), previousLon = trip.getCityLongitude();
+        var origin=window.origin(day.getDate(),trip.getStartDate(),trip.getCityLatitude(),trip.getCityLongitude());
+        BigDecimal previousLat = origin==null?trip.getCityLatitude():origin.latitude();
+        BigDecimal previousLon = origin==null?trip.getCityLongitude():origin.longitude();
         LocalTime previousEnd = LocalTime.ofSecondOfDay(startLimit * 60L);
         double totalWalk = 0;
 
@@ -166,10 +171,10 @@ public class CatalogPointWriter {
             LocalTime end = replacing ? newEnd : p.getEndTime();
             double km = planner.haversineKm(previousLat, previousLon, lat, lon);
             boolean affected = i == index || i == index + 1 || i == 0;
-            var estimate = planner.preferredTransport(km, prefs);
+            var estimate = i==0 && origin==null ? new ServerRulesRouteBuilder.TransportEstimate(null,0,true) : planner.preferredTransport(km, prefs);
             Integer minutes = affected ? Integer.valueOf(estimate.minutes()) : p.getTransportMinutes();
             String mode = affected ? estimate.mode() : p.getTransportMode() == null ? null : p.getTransportMode().name();
-            if (minutes == null || mode == null || minutes < 1 || minutes > policy.maxTransferMinutes()
+            if (minutes == null || (mode == null && !(i==0 && origin==null)) || minutes < (i==0 && origin==null?0:1) || minutes > policy.maxTransferMinutes()
                     || p.getStartTime().toSecondOfDay() < startLimit * 60
                     || end.toSecondOfDay() > endLimit * 60 || !end.isAfter(p.getStartTime())
                     || Duration.between(previousEnd, p.getStartTime()).toMinutes() < minutes + (i == 0 ? 0 : policy.bufferMinutes()))
@@ -179,7 +184,9 @@ public class CatalogPointWriter {
             if (i == index + 1) outgoing = estimate;
             previousLat = lat; previousLon = lon; previousEnd = end;
         }
-        if (totalWalk > prefs.maxDailyWalkingKm()) throw new ConflictException("Замена превысит лимит пеших переездов");
+        var exit=BoundaryLegs.estimate(window.destination(day.getDate(),trip.getEndDate()),previousLat,previousLon,prefs);
+        if (!BoundaryLegs.fits(exit,endLimit-previousEnd.toSecondOfDay()/60,policy,prefs,totalWalk))
+            throw new ConflictException("Замена нарушит время возврата или лимит пеших переездов");
 
         old.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(catalog));
         old.setDgisId(catalog.externalId());

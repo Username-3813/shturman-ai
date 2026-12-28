@@ -65,6 +65,13 @@ public class Trip {
     @Column(name = "departure_time")
     private LocalTime departureTime;
 
+    @Column(columnDefinition = "TEXT")
+    private String logistics;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public String getLogistics() { return logistics; }
+    public void setLogistics(String logistics) { this.logistics = logistics; }
+
     @Column(name = "max_daily_walking_km", nullable = false)
     private int maxDailyWalkingKm = 10;
     public int getMaxDailyWalkingKm() { return maxDailyWalkingKm; }

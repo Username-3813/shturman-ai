@@ -105,8 +105,8 @@ public final class PartialRoutePlanner {
                 if (!valid(request, date, trial)) continue;
                 if (date.equals(now.toLocalDate())) {
                     Visit next = trial.get(i);
-                    int incoming = i == 0 ? planner.preferredTransport(planner.haversineKm(request.latitude(),
-                            request.longitude(), next.lat(), next.lon()), request.preferences()).minutes() : next.minutes();
+                    int incoming = i == 0 ? BoundaryLegs.estimate(request.constraints().origin(date,request.startDate(),
+                            request.latitude(),request.longitude()),next.lat(),next.lon(),request.preferences()).minutes() : next.minutes();
                     if (Duration.between(now.toLocalTime(), next.start()).toMinutes() < incoming) continue;
                 }
                 visits = trial;
@@ -131,23 +131,26 @@ public final class PartialRoutePlanner {
         int end = request.constraints().end(date, request.endDate());
         if (end <= start) return false;
         LocalTime previousEnd = LocalTime.ofSecondOfDay(start * 60L);
-        BigDecimal previousLat = request.latitude(), previousLon = request.longitude();
+        var origin=request.constraints().origin(date,request.startDate(),request.latitude(),request.longitude());
+        BigDecimal previousLat = origin==null?request.latitude():origin.latitude();
+        BigDecimal previousLon = origin==null?request.longitude():origin.longitude();
         double walking = 0;
         for (int i = 0; i < visits.size(); i++) {
             Visit p = visits.get(i);
             if (p.lat() == null || p.lon() == null || p.start() == null || p.end() == null
                     || !p.end().isAfter(p.start()) || p.end().toSecondOfDay() > end * 60) return false;
             double km = planner.haversineKm(previousLat, previousLon, p.lat(), p.lon());
-            var first = i == 0 ? planner.preferredTransport(km, request.preferences()) : null;
+            var first = i == 0 ? BoundaryLegs.estimate(origin,p.lat(),p.lon(),request.preferences()) : null;
             Integer minutes = first != null ? Integer.valueOf(first.minutes()) : p.minutes();
             String mode = first != null ? first.mode() : p.mode();
-            if (minutes == null || minutes < 1 || minutes > policy.maxTransferMinutes() || mode == null
+            if (minutes == null || minutes < (i==0 && origin==null?0:1) || minutes > policy.maxTransferMinutes() || (mode == null && !(i==0 && origin==null))
                     || Duration.between(previousEnd, p.start()).toMinutes() < minutes + (i == 0 ? 0 : policy.bufferMinutes()))
                 return false;
             if ("WALK".equals(mode)) walking += km * 1.3;
             previousLat = p.lat(); previousLon = p.lon(); previousEnd = p.end();
         }
-        return request.preferences() == null || request.preferences().maxDailyWalkingKm() <= 0
-                || walking <= request.preferences().maxDailyWalkingKm();
+        var exit=BoundaryLegs.estimate(request.constraints().destination(date,request.endDate()),
+                previousLat,previousLon,request.preferences());
+        return BoundaryLegs.fits(exit,end-previousEnd.toSecondOfDay()/60,policy,request.preferences(),walking);
     }
 }

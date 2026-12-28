@@ -73,8 +73,18 @@ public class ServerRulesRouteBuilder {
         warnings.add("COST_UNKNOWN: цены посещений и переездов не подтверждены");
         warnings.add("TIME_ESTIMATED: длительность и время переездов оценены, точные транспортные маршруты не проверены");
 
+        if (request.constraints().logistics()!=null) {
+            request.constraints().validateWindow(request.startDate(),request.endDate());
+            warnings.add("BOUNDARY_COST_UNKNOWN: стоимость граничных переездов не рассчитана");
+        }
         for (int dayIndex = 0; dayIndex < days; dayIndex++) {
             LocalDate date = request.startDate().plusDays(dayIndex);
+            if (request.constraints().logistics()!=null) {
+                if (request.constraints().origin(date,request.startDate(),request.latitude(),request.longitude())==null)
+                    warnings.add("ORIGIN_NOT_SET: "+date+", дорога до первого посещения исключена");
+                if (request.constraints().destination(date,request.endDate())==null)
+                    warnings.add("DESTINATION_NOT_SET: "+date+", дорога после последнего посещения исключена");
+            }
             int target = Math.min(policy.maxPointsPerDay(), Math.max(required.size(),
                     (int) Math.ceil((double) pool.size() / (days - dayIndex))));
             List<PlannedPoint> planned = planDay(pool, policy, request, target, date, required);
@@ -87,7 +97,8 @@ public class ServerRulesRouteBuilder {
                 warnings.add("FEW_PLACES: в дне " + date + " меньше " + minimumPoints(request)
                         + " мест (" + planned.size() + ")");
             }
-            if (planned.isEmpty()) warnings.add("DAY_NOT_BUILT: день " + date + " оставлен свободным");
+            if (planned.isEmpty()) warnings.add("DAY_NOT_BUILT: день " + date + " оставлен свободным"
+                    + (request.constraints().logistics()!=null ? ", проверь временное окно и граничные переезды" : ""));
             if (dayIndex > 0) daysJson.append(',');
             appendDay(daysJson, date, planned, mode,request);
         }
@@ -230,8 +241,10 @@ public class ServerRulesRouteBuilder {
         List<PlannedPoint> result = new ArrayList<>();
         int cursor = request.constraints().start(date, request.startDate());
         int dayEnd = request.constraints().end(date, request.endDate());
-        BigDecimal prevLat = request.latitude();
-        BigDecimal prevLon = request.longitude();
+        var origin = request.constraints().origin(date,request.startDate(),request.latitude(),request.longitude());
+        var destination = request.constraints().destination(date,request.endDate());
+        BigDecimal prevLat = origin==null?request.latitude():origin.latitude();
+        BigDecimal prevLon = origin==null?request.longitude():origin.longitude();
         double walkingKm = 0;
         RoutePreferences prefs = request.preferences();
 
@@ -246,9 +259,10 @@ public class ServerRulesRouteBuilder {
             ordered.sort(Comparator.comparing(p -> !required.contains(p.place().externalId())));
             for (ScoredPlace candidate : ordered) {
                 double distance = haversineKm(prevLat, prevLon, candidate.place().latitude(), candidate.place().longitude());
-                TransportEstimate transport = preferredTransport(distance, prefs);
+                TransportEstimate transport = result.isEmpty() && origin==null
+                        ? new TransportEstimate(null,0,true) : preferredTransport(distance, prefs);
                 if (transport.minutes() > policy.maxTransferMinutes()) continue;
-                double walkKm = transport.mode().equals("WALK") ? distance * DETOUR_COEFF : 0;
+                double walkKm = "WALK".equals(transport.mode()) ? distance * DETOUR_COEFF : 0;
                 if (prefs != null && prefs.maxDailyWalkingKm() > 0
                         && walkingKm + walkKm > prefs.maxDailyWalkingKm()) continue;
                 int start = cursor + transport.minutes() + (result.isEmpty() ? 0 : policy.bufferMinutes());
@@ -256,6 +270,8 @@ public class ServerRulesRouteBuilder {
                 start = CatalogOpeningHours.earliest(candidate.place().openingHours(), date, start, duration, dayEnd);
                 if (start < 0) continue;
                 int end = start + duration;
+                var exit = BoundaryLegs.estimate(destination,candidate.place().latitude(),candidate.place().longitude(),prefs);
+                if (!BoundaryLegs.fits(exit,dayEnd-end,policy,prefs,walkingKm+walkKm)) continue;
                 // Highest-ranked feasible candidate, mandatory first. No nearest-only shortcut that hides weight changes.
                 chosen=candidate;
                 chosenTransport=transport;

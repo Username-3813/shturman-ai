@@ -52,6 +52,7 @@ public class RoutePointService {
             return clearTransport(userId, tripId, pointId);
         }
         var trip = tripService.lockOwnedEditable(userId, tripId);
+
         if (request.minutes() == null) {
             throw new BadRequestException("Укажи время в пути в минутах");
         }
@@ -69,6 +70,17 @@ public class RoutePointService {
             throw new BadRequestException("Подсказка не длиннее 255 символов");
         }
         RoutePoint point = loadPoint(pointId, tripId);
+        if (trip.getLogistics()!=null) {
+            var ordered=routePointRepository.findByDayPlanIdOrderByOrderIndex(point.getDayPlanId());
+            int index=java.util.stream.IntStream.range(0,ordered.size()).filter(i->java.util.Objects.equals(ordered.get(i).getId(),pointId)).findFirst().orElse(-1);
+            if (index<=0 || ordered.get(index-1).getEndTime()==null || point.getStartTime()==null
+                    || java.time.Duration.between(ordered.get(index-1).getEndTime(),point.getStartTime()).toMinutes()<request.minutes()
+                    || (request.mode()==TransportMode.WALK && point.getTransportMode()!=TransportMode.WALK))
+                throw new ru.shturmanai.exception.ConflictException("Переезд не помещается в расписание или требует повторного расчёта пешей нагрузки");
+            // Режимы с пересчитанной длительностью могут нарушить буфер темпа; не увеличиваем текущую оценку.
+            if (point.getTransportMinutes()==null || request.minutes()>point.getTransportMinutes())
+                throw new ru.shturmanai.exception.ConflictException("Увеличение длительности требует повторного расчёта маршрута");
+        }
         if (budgetRecalculator.hasLinkedExpenses(pointId,ru.shturmanai.entity.BudgetArticleKind.TRANSPORT))
             throw new BadRequestException("К переезду привязан расход. Сначала исправь связь расхода");
         point.setManualTransport(true);
@@ -87,6 +99,7 @@ public class RoutePointService {
     @Transactional
     public PointResponse clearTransport(Long userId, Long tripId, Long pointId) {
         var trip = tripService.lockOwnedEditable(userId, tripId);
+        if (trip.getLogistics()!=null) throw new ru.shturmanai.exception.ConflictException("Ручное изменение переезда требует повторной проверки логистики");
         RoutePoint point = loadPoint(pointId, tripId);
         if (budgetRecalculator.hasLinkedExpenses(pointId,ru.shturmanai.entity.BudgetArticleKind.TRANSPORT))
             throw new BadRequestException("К переезду привязан расход. Сначала исправь связь расхода");
