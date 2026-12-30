@@ -36,6 +36,63 @@ public class ManualScheduleService {
                          List<String> warnings) {}
     public record RestUpdate(Long expectedRouteVersion,List<LocalDate> dates,Boolean confirmClearDay) {}
     public record RestResult(Long tripId,Long routeVersion,List<LocalDate> dates) {}
+    public record ReorderUpdate(Long expectedRouteVersion,List<ManualRouteOrder.DayOrder> days,Boolean allowUnverifiedHours) {}
+    public record ReorderedDay(Long dayId,LocalDate date,List<PointResponse> points) {}
+    public record ReorderResult(Long tripId,Long routeVersion,List<ReorderedDay> days,List<String> warnings) {}
+
+    /** Состав всех затронутых дней изменяется одним запросом и одной транзакцией. */
+    @Transactional
+    public ReorderResult reorder(Long owner,Long tripId,ReorderUpdate update) {
+        if(update==null || update.days()==null || update.days().isEmpty() || update.days().size()>14)
+            throw new BadRequestException("Укажи от 1 до 14 затронутых дней");
+        Trip trip=lock(owner,tripId,update.expectedRouteVersion());
+        Set<Long> selected=new HashSet<>();
+        for(var day:update.days()) {
+            if(day==null || day.dayId()==null || day.dayId()<=0 || !selected.add(day.dayId()))
+                throw new BadRequestException("Укажи уникальные ID дней");
+        }
+        var plans=days.findByTripIdOrderByDayNumber(tripId).stream().filter(d->selected.contains(d.getId())).toList();
+        if(plans.size()!=selected.size()) throw new NotFoundException("День маршрута не найден");
+        var current=plans.stream().map(d->new ManualRouteOrder.DayState(d.getId(),d.getDate(),
+                points.findByDayPlanIdOrderByOrderIndex(d.getId()))).toList();
+        Set<Long> visitExpenses=new HashSet<>(),transportExpenses=new HashSet<>();
+        for(var expense:expenses.findByTripIdOrderByCreatedAtDesc(tripId)) {
+            if(expense.getRoutePointId()==null) continue;
+            if(expense.getArticleKind()==BudgetArticleKind.VISIT) visitExpenses.add(expense.getRoutePointId());
+            else transportExpenses.add(expense.getRoutePointId());
+        }
+        var profile=profiles.current();
+        var request=DailyPlanningService.request(trip,profile);
+        var plan=ManualRouteOrder.plan(request,current,update.days(),
+                new ManualRouteOrder.Protection(visitExpenses,transportExpenses,trip.hasLogisticsBookings()),
+                DailyAgenda.read(trip.getDailyAgenda()),LocalDateTime.now(ZoneId.of(trip.getCityTimezone())),
+                Boolean.TRUE.equals(update.allowUnverifiedHours()));
+        Map<Long,DayPlan> byId=new HashMap<>();
+        plans.forEach(d->byId.put(d.getId(),d));
+        if(plan.changed()) {
+            // До этого места план проверен полностью. Не удаляем и не создаём route_points.
+            for(var day:plan.days()) day.visits().forEach(ManualRouteOrder.Visit::apply);
+            for(var day:plan.days()) {
+                if(!day.changed()) continue;
+                var entity=byId.get(day.day().dayId());
+                if(day.orderChanged()) {
+                    if(day.visits().isEmpty()) entity.setTitle("Свободный день");
+                    else if(day.day().points().isEmpty()) entity.setTitle("День "+entity.getDayNumber());
+                    entity.setSummary(day.visits().isEmpty()?"Посещения перенесены в другие дни":"Порядок посещений изменён вручную");
+                }
+                if(trip.getDailyPlanning()!=null) saveAgenda(trip,entity,profile,day.agenda());
+            }
+            points.flush();
+            days.flush();
+            touch(trip);
+            budget.recalculate(tripId,false);
+            tripRepository.flush();
+        }
+        var result=plan.days().stream().sorted(Comparator.comparing(d->d.day().date()))
+                .map(d->new ReorderedDay(d.day().dayId(),d.day().date(),
+                        d.points().stream().map(PointResponse::from).toList())).toList();
+        return new ReorderResult(tripId,trip.getVersion(),result,plan.warnings());
+    }
 
     @Transactional
     public Result schedule(Long owner,Long tripId,Long dayId,Update update) {

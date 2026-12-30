@@ -17,6 +17,12 @@ public class ManualScheduleController {
         return service.schedule(actor.id(),tripId,dayId,update);
     }
 
+    @PutMapping("/schedule/order")
+    public ManualScheduleService.ReorderResult reorder(@AuthenticationPrincipal AuthUser actor,@PathVariable Long tripId,
+            @RequestBody ManualScheduleService.ReorderUpdate update) {
+        return service.reorder(actor.id(),tripId,update);
+    }
+
     @PutMapping("/rest-days")
     public ManualScheduleService.RestResult rest(@AuthenticationPrincipal AuthUser actor,@PathVariable Long tripId,
             @RequestBody ManualScheduleService.RestUpdate update) {

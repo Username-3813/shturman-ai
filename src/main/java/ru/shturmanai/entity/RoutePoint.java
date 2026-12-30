@@ -31,7 +31,7 @@ public class RoutePoint {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "day_plan_id", nullable = false, updatable = false)
+    @Column(name = "day_plan_id", nullable = false)
     private Long dayPlanId;
 
     @Enumerated(EnumType.STRING)
