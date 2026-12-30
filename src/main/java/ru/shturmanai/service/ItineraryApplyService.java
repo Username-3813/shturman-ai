@@ -146,7 +146,7 @@ public class ItineraryApplyService {
         if (!seen.containsAll(request.constraints().requiredIds()))
             throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED");
         var oldPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(trip.getId());
-        if (oldPoints.stream().anyMatch(p -> p.isVisited() || p.isPinned() || p.isManualTransport()
+        if (oldPoints.stream().anyMatch(p -> p.hasBooking() || p.isVisited() || p.isPinned() || p.isManualTransport()
                 || p.getSource() == PointSource.USER || p.getSource() == PointSource.EXTERNAL)
                 || oldPoints.stream().anyMatch(p -> p.isRequiredPlace() && !seen.contains(p.getDgisId())))
             throw new RouteChangedException("ROUTE_CHANGED: посещённые или обязательные точки должны сохраниться");
@@ -160,6 +160,9 @@ public class ItineraryApplyService {
         // Ранее подтверждённая ручная стоимость посещения не теряется.
         Map<String, RoutePoint> protectedPoints = new java.util.HashMap<>();
         for (RoutePoint old : oldPoints) if (old.isRequiredPlace()) protectedPoints.put(old.getDgisId(), old);
+        if (trip.hasLogisticsBookings() && !ru.shturmanai.entity.LogisticsBookings.sameSchedule(trip,
+                request.constraints().arrivalTime(), request.constraints().departureTime(), request.constraints().logistics()))
+            throw new RouteChangedException("ROUTE_CHANGED: логистика защищена бронями");
         trip.setArrivalTime(request.constraints().arrivalTime());
         trip.setDepartureTime(request.constraints().departureTime());
         if (request.preferences() != null) {

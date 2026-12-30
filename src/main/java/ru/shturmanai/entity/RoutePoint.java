@@ -85,6 +85,26 @@ public class RoutePoint {
     public boolean isManualTransport() { return manualTransport; }
     public void setManualTransport(boolean value) { manualTransport = value; }
 
+    @Column(name = "visit_booking", columnDefinition = "TEXT")
+    private String visitBooking;
+    @Column(name = "leg_booking", columnDefinition = "TEXT")
+    private String legBooking;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public BookingDetails booking(BudgetArticleKind article) {
+        return BookingDetails.read(article == BudgetArticleKind.VISIT ? visitBooking : legBooking);
+    }
+
+    public void setBooking(BudgetArticleKind article, BookingDetails booking) {
+        String value = booking == null ? null : booking.toJson();
+        if (article == BudgetArticleKind.VISIT) visitBooking = value;
+        else legBooking = value;
+    }
+
+    public boolean hasBooking() { return visitBooking != null || legBooking != null; }
+    public boolean hasVisitBooking() { return visitBooking != null; }
+    public boolean hasTransportBooking() { return legBooking != null; }
+
     @Column(name = "opening_hours_checked", nullable = false)
     private boolean openingHoursChecked;
 

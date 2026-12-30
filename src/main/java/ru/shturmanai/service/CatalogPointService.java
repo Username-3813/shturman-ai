@@ -34,6 +34,11 @@ public class CatalogPointService {
                 .orElseThrow(() -> new NotFoundException("Точка не найдена"));
         days.findByIdAndTripId(point.getDayPlanId(), tripId).orElseThrow(() -> new NotFoundException("Точка не найдена"));
         checkReplaceable(point);
+        // Проверка до платного вызова: замена предыдущего места изменит обе границы забронированного переезда.
+        var ordered = points.findByDayPlanIdOrderByOrderIndex(point.getDayPlanId());
+        for (int i = 0; i + 1 < ordered.size(); i++)
+            if (Objects.equals(ordered.get(i).getId(), pointId) && ordered.get(i + 1).hasTransportBooking())
+                throw new ConflictException("Замена затрагивает забронированный переезд к следующей точке");
         if (Objects.equals(point.getDgisId(), request.externalId()))
             throw new ConflictException("Это то же место");
         if (point.getStartTime() == null || point.getEndTime() == null)
@@ -55,6 +60,7 @@ public class CatalogPointService {
     }
 
     static void checkReplaceable(RoutePoint point) {
+        if (point.hasBooking()) throw new ConflictException("Сначала сними защиту билета или брони");
         if (point.isRequiredPlace() || point.isVisited() || point.isPinned() || point.isManualTransport()
                 || point.getTransportCost() != null)
             throw new ConflictException("Защищённую точку или точку с ручным переездом нельзя заменить");

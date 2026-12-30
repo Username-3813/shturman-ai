@@ -20,6 +20,12 @@ public interface DayPlanRepository extends JpaRepository<DayPlan, Long> {
 
     boolean existsByTripId(Long tripId);
 
+    @Query("select count(p) > 0 from RoutePoint p join DayPlan d on p.dayPlanId = d.id where d.tripId = :tripId and (p.visitBooking is not null or p.legBooking is not null)")
+    boolean hasPointBookings(@Param("tripId") Long tripId);
+
+    @Query("select count(p) > 0 from RoutePoint p join DayPlan d on p.dayPlanId = d.id where d.tripId = :tripId and p.legBooking is not null")
+    boolean hasTransportBookings(@Param("tripId") Long tripId);
+
     @Modifying(flushAutomatically = true)
     @Query("delete from DayPlan d where d.tripId = :tripId")
     void deleteAllForTrip(@Param("tripId") Long tripId);

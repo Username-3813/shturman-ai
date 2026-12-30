@@ -83,6 +83,14 @@ public class Trip {
     public String getDailyAgenda() { return dailyAgenda; }
     public void setDailyAgenda(String value) { dailyAgenda=value; }
 
+    @Column(name = "logistics_bookings", columnDefinition = "TEXT")
+    private String logisticsBookings;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public String getLogisticsBookings() { return logisticsBookings; }
+    public void setLogisticsBookings(String value) { logisticsBookings = value; }
+    public boolean hasLogisticsBookings() { return logisticsBookings != null; }
+
     @Column(name = "max_daily_walking_km", nullable = false)
     private int maxDailyWalkingKm = 10;
     public int getMaxDailyWalkingKm() { return maxDailyWalkingKm; }

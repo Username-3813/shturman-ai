@@ -1662,6 +1662,170 @@ class GenerationQueueIntegrationTest {
         } finally { executor.shutdownNow(); }
     }
 
+    private ru.shturmanai.service.BookingService bookings() {
+        return app.getBean(ru.shturmanai.service.BookingService.class);
+    }
+
+    private ru.shturmanai.entity.BookingDetails booking(boolean paid) {
+        return new ru.shturmanai.entity.BookingDetails(ru.shturmanai.entity.BookingDetails.Kind.TICKET,
+                paid?ru.shturmanai.entity.BookingDetails.Status.PURCHASED:ru.shturmanai.entity.BookingDetails.Status.RESERVED,
+                1,"Музей","PRIVATE-BOOKING-REFERENCE","PRIVATE-BOOKING-NOTE");
+    }
+
+    @Test
+    void bookingHttpProtectsDetailsAndRequiresVersionAndConfirmedRelease() throws Exception {
+        long owner=account(), member=account(), stranger=account(), trip=trip(owner);
+        joinTrip(owner,trip,member);
+        long id=optimizationRoute(trip)[1], version=routeVersion(trip);
+        var auth=app.getBean(AuthService.class);
+        var ownerJwt=auth.login(new LoginRequest(email(owner),"OldPass123")).accessToken();
+        var memberJwt=auth.login(new LoginRequest(email(member),"OldPass123")).accessToken();
+        var strangerJwt=auth.login(new LoginRequest(email(stranger),"OldPass123")).accessToken();
+        String root="/api/v1/trips/"+trip+"/bookings", path=root+"/points/"+id+"/VISIT";
+        var mapper=app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        String body=mapper.writeValueAsString(new ru.shturmanai.service.BookingService.Update(version,booking(false),false));
+        try(var client=HttpClient.newHttpClient()) {
+            assertEquals(403,http(client,"PUT",path,body,null,null,memberJwt).statusCode());
+            assertEquals(404,http(client,"PUT",path,body,null,null,strangerJwt).statusCode());
+            var created=http(client,"PUT",path,body,null,null,ownerJwt);
+            assertEquals(200,created.statusCode(),created.body());
+            assertTrue(created.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+            assertTrue(created.body().contains("PRIVATE-BOOKING-REFERENCE"));
+            assertTrue(routeVersion(trip)>version);
+            assertEquals(409,http(client,"PUT",path,body,null,null,ownerJwt).statusCode());
+            assertEquals(403,http(client,"GET",root,null,null,null,memberJwt).statusCode());
+            assertEquals(404,http(client,"GET",root,null,null,null,strangerJwt).statusCode());
+            var visible=http(client,"GET","/api/v1/trips/"+trip+"/days",null,null,null,memberJwt);
+            assertEquals(200,visible.statusCode());
+            assertFalse(visible.body().contains("PRIVATE-BOOKING"));
+            assertTrue(json(visible.body()).get(0).path("points").get(1).path("visitBooked").asBoolean());
+            assertEquals(1,bookings().get(owner,trip).points().size());
+            String release=mapper.writeValueAsString(new ru.shturmanai.service.BookingService.Update(routeVersion(trip),null,false));
+            assertEquals(409,http(client,"PUT",path,release,null,null,ownerJwt).statusCode());
+            String confirmed=mapper.writeValueAsString(new ru.shturmanai.service.BookingService.Update(routeVersion(trip),null,true));
+            assertEquals(200,http(client,"PUT",path,confirmed,null,null,ownerJwt).statusCode());
+            assertTrue(bookings().get(owner,trip).points().isEmpty());
+            assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM audit_events WHERE metadata LIKE '%PRIVATE-BOOKING%'",Integer.class));
+        }
+    }
+
+    @Test
+    void unpinnedReservationInvalidatesBudgetPreviewAndBlocksFullRegeneration() {
+        long owner=user(), trip=trip(owner); var ids=optimizationRoute(trip);
+        long version=routeVersion(trip);
+        var preview=optimization().preview(owner,trip,version,3);
+        assertEquals(List.of(ids[1]),preview.plan().removals().stream().map(r->r.pointId()).toList());
+        var visit=ru.shturmanai.entity.BudgetArticleKind.VISIT;
+        var saved=bookings().savePoint(owner,trip,ids[1],visit,new ru.shturmanai.service.BookingService.Update(version,booking(false),false));
+        assertEquals(routeVersion(trip),saved.routeVersion());
+        assertFalse(jdbc.queryForObject("SELECT pinned FROM route_points WHERE id=?",Boolean.class,ids[1]));
+        assertThrows(RouteChangedException.class,()->optimization().confirm(owner,trip,preview.previewId(),version,preview.budgetRevision()));
+        var current=optimization().preview(owner,trip,routeVersion(trip),3);
+        assertTrue(current.plan().removals().isEmpty());
+        assertEquals("BOOKING_PROTECTED",current.plan().blockedTails().getFirst().reason());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->itinerary.startGeneration(owner,trip,
+                new GenerateItineraryRequest(true,routeVersion(trip),null),key()));
+        assertEquals(2,optimizationPoints(trip));
+        bookings().savePoint(owner,trip,ids[1],visit,new ru.shturmanai.service.BookingService.Update(routeVersion(trip),null,true));
+        assertEquals(1,optimization().preview(owner,trip,routeVersion(trip),3).plan().removals().size());
+    }
+
+    @Test
+    void bookedTransportPreventsReplacementOfPreviousPointAndScheduleChanges() {
+        long owner=user(), trip=trip(owner); var ids=optimizationRoute(trip);
+        jdbc.update("UPDATE route_points SET transport_mode='METRO',transport_minutes=20 WHERE id=?",ids[1]);
+        var kind=ru.shturmanai.entity.BudgetArticleKind.TRANSPORT;
+        bookings().savePoint(owner,trip,ids[1],kind,new ru.shturmanai.service.BookingService.Update(routeVersion(trip),booking(false),false));
+        var window=bookings().get(owner,trip).points().getFirst().window();
+        assertEquals(Long.valueOf(ids[0]),window.previousPointId());
+        assertEquals(LocalTime.of(11,0),window.start());
+        assertEquals(LocalTime.of(12,0),window.end());
+        var replace=new ru.shturmanai.dto.request.ReplacePointRequest(routeVersion(trip),"new-museum",false);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->app.getBean(ru.shturmanai.service.CatalogPointService.class).replace(owner,trip,ids[0],replace));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->app.getBean(ru.shturmanai.service.CatalogPointWriter.class).replace(owner,trip,ids[0],replace,planningPlace("new-museum")));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->app.getBean(ru.shturmanai.service.RoutePointService.class).clearTransport(owner,trip,ids[1]));
+        var daily=app.getBean(ru.shturmanai.service.DailyPlanningService.class);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->daily.save(owner,trip,
+                new ru.shturmanai.service.DailyPlanningService.Update(routeVersion(trip),new ru.shturmanai.ai.DailyPlanningSettings(List.of(),List.of()))));
+        var mapper=app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var update=mapper.readValue("{\"peopleCount\":2,\"version\":"+routeVersion(trip)+"}",ru.shturmanai.dto.request.UpdateTripRequest.class);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->app.getBean(ru.shturmanai.service.TripService.class).update(owner,trip,update));
+        var chat=app.getBean(ru.shturmanai.service.ChatStore.class);
+        var change=new ru.shturmanai.ai.ChatResponse.PointChange(ids[1],null,null,null,null,null,null,null,null,null,true);
+        var proposal=chat.saveAiReply(trip,null,new ru.shturmanai.ai.ChatResponse("Убрать дорогу",List.of(change)));
+        var result=chat.applyProposal(owner,trip,proposal.getId(),routeVersion(trip));
+        assertEquals(1,result.get("rejectedChanges"));
+        assertEquals(20,jdbc.queryForObject("SELECT transport_minutes FROM route_points WHERE id=?",Integer.class,ids[1]));
+    }
+
+    @Test
+    void purchasedBookingUsesExistingExpenseWithoutCreatingDuplicateOrErasingFact() {
+        long owner=user(), trip=trip(owner);var ids=optimizationRoute(trip);
+        var kind=ru.shturmanai.entity.BudgetArticleKind.VISIT;
+        var saved=bookings().savePoint(owner,trip,ids[1],kind,new ru.shturmanai.service.BookingService.Update(routeVersion(trip),booking(true),false));
+        assertTrue(saved.points().getFirst().paymentNeedsReview());
+        assertEquals(0,expenseCount(trip));
+        tripBudget().addExpense(owner,trip,new ru.shturmanai.service.BudgetService.ExpenseRequest(ru.shturmanai.entity.BudgetCategory.TICKETS,
+                new java.math.BigDecimal("2000"),null,"Оплачено",ids[1],kind,true,null),ru.shturmanai.entity.Expense.ExpenseSource.MANUAL);
+        var view=bookings().get(owner,trip).points().getFirst();
+        assertEquals(0,new java.math.BigDecimal("2000").compareTo(view.linkedExpensesRub()));
+        assertTrue(view.articleSettled());assertFalse(view.paymentNeedsReview());
+        var budget=tripBudget().get(owner,trip);
+        assertEquals(0,new java.math.BigDecimal("2100").compareTo(budget.forecast()));
+        bookings().savePoint(owner,trip,ids[1],kind,new ru.shturmanai.service.BookingService.Update(routeVersion(trip),null,true));
+        assertEquals(1,expenseCount(trip));
+        assertTrue(jdbc.queryForObject("SELECT pinned FROM route_points WHERE id=?",Boolean.class,ids[1]));
+        assertEquals(0,new java.math.BigDecimal("2000").compareTo(tripBudget().get(owner,trip).breakdown().factTotal()));
+    }
+
+    @Test
+    void logisticsBookingsSurviveGenerationAndDoNotEnterJobPayload() {
+        long owner=user(), trip=trip(owner);
+        var first=LocalDate.of(2027,5,10);
+        var pos=new ru.shturmanai.ai.TripLogistics.Position(new java.math.BigDecimal("55.79"),new java.math.BigDecimal("49.10"),"PRIVATE-POSITION");
+        var config=new ru.shturmanai.ai.TripLogistics(new ru.shturmanai.ai.TripLogistics.Endpoint(pos,30),null,
+                List.of(new ru.shturmanai.ai.TripLogistics.Stay(first,first.plusDays(1),pos,true,true)));
+        var logistics=app.getBean(ru.shturmanai.service.TripLogisticsService.class);
+        logistics.save(owner,trip,new ru.shturmanai.service.TripLogisticsService.Update(routeVersion(trip),LocalTime.of(10,0),null,config));
+        var arrival=new ru.shturmanai.entity.LogisticsBookings.Target(ru.shturmanai.entity.LogisticsBookings.Scope.ARRIVAL,null);
+        var stay=new ru.shturmanai.entity.LogisticsBookings.Target(ru.shturmanai.entity.LogisticsBookings.Scope.STAY,first);
+        bookings().saveLogistics(owner,trip,new ru.shturmanai.service.BookingService.LogisticsUpdate(routeVersion(trip),arrival,booking(true),false));
+        bookings().saveLogistics(owner,trip,new ru.shturmanai.service.BookingService.LogisticsUpdate(routeVersion(trip),stay,booking(false),false));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->logistics.save(owner,trip,
+                new ru.shturmanai.service.TripLogisticsService.Update(routeVersion(trip),LocalTime.of(11,0),null,config)));
+        var altered=new GenerateItineraryRequest(false,null,null,new GenerateItineraryRequest.PlanningRequest(LocalTime.of(11,0),null,List.of(),false));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->itinerary.startGeneration(owner,trip,altered,key()));
+        var job=enqueue(owner,trip,key());
+        assertFalse(jobs.getOwned(owner,job.jobId()).getRequestPayload().contains("PRIVATE-BOOKING"));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->bookings().saveLogistics(owner,trip,
+                new ru.shturmanai.service.BookingService.LogisticsUpdate(routeVersion(trip),stay,null,true)));
+        applyCatalogJob(owner,job,List.of(planningPlace("booking-museum")));
+        assertEquals(2,bookings().get(owner,trip).logistics().size());
+        assertEquals(LocalTime.of(10,0),logistics.get(owner,trip).arrivalTime());
+        assertEquals(0,expenseCount(trip));
+    }
+
+    @Test
+    void adverseWeatherWarnsButDoesNotSearchReplacementForTicketedPark() {
+        long owner=user(), trip=trip(owner);
+        LocalDate date=weatherTrip(owner,trip);
+        long park=pointId(trip,"a-park");
+        bookings().savePoint(owner,trip,park,ru.shturmanai.entity.BudgetArticleKind.VISIT,
+                new ru.shturmanai.service.BookingService.Update(routeVersion(trip),booking(true),false));
+        var weather=org.mockito.Mockito.mock(ru.shturmanai.integration.weather.WeatherClient.class);
+        var catalog=org.mockito.Mockito.mock(ru.shturmanai.integration.catalog.DgisCatalogClient.class);
+        org.mockito.Mockito.when(weather.getLocalForecast(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.eq("Europe/Moscow")))
+                .thenReturn(rainyForecast(date));
+        var service=weatherRebuild(weather,catalog);
+        var preview=service.preview(owner,trip,new ru.shturmanai.dto.request.WeatherRebuildRequest(routeVersion(trip)),key());
+        assertTrue(preview.forecastAvailable());
+        assertTrue(preview.risks().stream().anyMatch(r->r.pointId()==park && r.protectedPoint()));
+        assertTrue(preview.alternatives().isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(catalog);
+        assertEquals("a-park",jdbc.queryForObject("SELECT dgis_id FROM route_points WHERE id=?",String.class,park));
+    }
+
     private ru.shturmanai.service.ChatExpenseProposalService chatExpense() {
         return app.getBean(ru.shturmanai.service.ChatExpenseProposalService.class);
     }

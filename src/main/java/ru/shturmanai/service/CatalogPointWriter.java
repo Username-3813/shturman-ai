@@ -136,7 +136,7 @@ public class CatalogPointWriter {
         if (ordered.stream().anyMatch(p -> p.getStartTime() == null || p.getEndTime() == null
                 || p.getLatitude() == null || p.getLongitude() == null))
             throw new ConflictException("День содержит точки без расписания или координат");
-        if (index + 1 < ordered.size() && (ordered.get(index + 1).isVisited() || ordered.get(index + 1).isManualTransport()
+        if (index + 1 < ordered.size() && (ordered.get(index + 1).hasTransportBooking() || ordered.get(index + 1).isVisited() || ordered.get(index + 1).isManualTransport()
                 || ordered.get(index + 1).getTransportCost() != null))
             throw new ConflictException("Замена затрагивает защищённую дорогу к соседней точке");
 

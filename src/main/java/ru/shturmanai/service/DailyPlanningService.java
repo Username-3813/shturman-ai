@@ -48,6 +48,8 @@ public class DailyPlanningService {
         if(jobs.existsByTripIdAndStatusIn(tripId,List.of(AiJobStatus.PENDING,AiJobStatus.RUNNING)))
             throw new ConflictException("Дождись завершения генерации");
         var settings=update.settings();
+        if (days.hasTransportBookings(tripId) && !Objects.equals(settings, DailyPlanningSettings.read(trip.getDailyPlanning())))
+            throw new ConflictException("Перерывы могут изменить время забронированного переезда. Сначала пересмотри бронь");
         if(settings!=null) {
             try {settings.validateChildren(trip.getChildrenCount());}
             catch(IllegalArgumentException ex) {throw new BadRequestException(ex.getMessage());}

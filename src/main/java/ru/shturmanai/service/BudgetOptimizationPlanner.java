@@ -124,6 +124,7 @@ public final class BudgetOptimizationPlanner {
 
     private static String blockedReason(DaySlots day,RoutePoint p,List<Expense> expenses,Set<Long> ids,
                                         List<BudgetBreakdown.Article> articles) {
+        if (p.hasBooking()) return "BOOKING_PROTECTED";
         if (p.isRequiredPlace() || p.isVisited() || p.isPinned() || p.isManualTransport()) return "PROTECTED";
         if (!OPTIONAL.contains(p.getType()) || (p.getSource()!=PointSource.AI && p.getSource()!=PointSource.SERVER)) return "NOT_OPTIONAL";
         if (p.getDgisId()==null || p.getDgisId().isBlank() || p.getCatalogVerifiedAt()==null) return "UNVERIFIED";

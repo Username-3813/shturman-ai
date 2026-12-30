@@ -54,6 +54,9 @@ public class TripLogisticsService {
         if (update==null || update.expectedRouteVersion()==null) throw new BadRequestException("Укажи expectedRouteVersion");
         Trip trip=trips.lockOwnedEditable(owner,tripId);
         CatalogPointService.checkVersion(trip,update.expectedRouteVersion());
+        if ((trip.hasLogisticsBookings() || days.hasPointBookings(tripId))
+                && !ru.shturmanai.entity.LogisticsBookings.sameSchedule(trip, update.arrivalTime(), update.departureTime(), update.logistics()))
+            throw new ConflictException("Логистика связана с билетами или бронями. Сначала пересмотри брони");
         if(trip.getDailyPlanning()!=null && days.existsByTripId(tripId))
             throw new ConflictException("Сначала сбрось или перестрой дневные интервалы");
         if (jobs.existsByTripIdAndStatusIn(tripId,List.of(AiJobStatus.PENDING,AiJobStatus.RUNNING)))

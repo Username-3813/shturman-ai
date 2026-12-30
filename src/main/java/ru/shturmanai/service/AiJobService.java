@@ -13,6 +13,7 @@ import ru.shturmanai.dto.request.GenerateItineraryRequest;
 import ru.shturmanai.entity.AiGenerationJob;
 import ru.shturmanai.entity.AiJobStatus;
 import ru.shturmanai.entity.JobType;
+import ru.shturmanai.entity.LogisticsBookings;
 import ru.shturmanai.entity.Trip;
 import ru.shturmanai.entity.TripStatus;
 import ru.shturmanai.exception.ConflictException;
@@ -109,13 +110,15 @@ public class AiJobService {
         }
 
         var existingPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(tripId);
-        if (regenerate && existingPoints.stream().anyMatch(p -> p.isVisited() || p.isPinned() || p.isManualTransport()
+        if (regenerate && existingPoints.stream().anyMatch(p -> p.hasBooking() || p.isVisited() || p.isPinned() || p.isManualTransport()
                 || p.getSource() == ru.shturmanai.entity.PointSource.USER || p.getSource() == ru.shturmanai.entity.PointSource.EXTERNAL))
             throw new ConflictException("Полное перестроение удалило бы защищённые точки. Используй частичное перестроение");
         var planning = request == null ? null : request.planning();
         var logistics=TripLogistics.read(trip.getLogistics());
         var arrival = planning == null || (logistics!=null && planning.arrivalTime()==null) ? trip.getArrivalTime() : planning.arrivalTime();
         var departure = planning == null || (logistics!=null && planning.departureTime()==null) ? trip.getDepartureTime() : planning.departureTime();
+        if (trip.hasLogisticsBookings() && !LogisticsBookings.sameSchedule(trip, arrival, departure, logistics))
+            throw new ConflictException("Время прибытия и отправления защищено билетами или бронями");
         if (trip.getStartDate().equals(trip.getEndDate()) && arrival != null && departure != null
                 && !arrival.isBefore(departure)) throw new BadRequestException("Время отъезда должно быть позже прибытия");
         var required = new java.util.LinkedHashSet<String>();

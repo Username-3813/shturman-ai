@@ -222,6 +222,16 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
         trip.setTitle(title);
     }
 
+    boolean changesBookingContext = request.city()!=null
+            || (request.startDate()!=null && !request.startDate().equals(trip.getStartDate()))
+            || (request.endDate()!=null && !request.endDate().equals(trip.getEndDate()))
+            || (request.peopleCount()!=null && request.peopleCount()!=trip.getPeopleCount())
+            || (request.adultsCount()!=null && request.adultsCount()!=trip.getAdultsCount())
+            || (request.childrenCount()!=null && request.childrenCount()!=trip.getChildrenCount())
+            || request.pace()!=null || request.paceSettings()!=null || request.transportPreference()!=null;
+    if (changesBookingContext && (trip.hasLogisticsBookings() || dayPlanRepository.hasPointBookings(tripId)))
+        throw new ConflictException("Сначала пересмотри билеты и бронирования перед изменением параметров поездки");
+
     if(trip.getDailyPlanning()!=null && (request.startDate()!=null && !request.startDate().equals(trip.getStartDate())
             || request.endDate()!=null && !request.endDate().equals(trip.getEndDate())
             || request.childrenCount()!=null && request.childrenCount()!=trip.getChildrenCount()

@@ -28,7 +28,7 @@ public final class PartialRoutePlanner {
 
     /** Ручные/подтверждённые места, времена и цены не изменяем автоматически. */
     public static boolean protectedVisit(RoutePoint p) {
-        return p.isRequiredPlace() || p.isVisited() || p.isPinned() || p.isManualTransport()
+        return p.hasBooking() || p.isRequiredPlace() || p.isVisited() || p.isPinned() || p.isManualTransport()
                 || (p.getSource() != PointSource.AI && p.getSource() != PointSource.SERVER)
                 || p.getCostEstimate() != null || p.getCostSource() == CostSource.MANUAL
                 || p.getTransportCost() != null || p.getTransportCostSource() == CostSource.MANUAL
@@ -36,7 +36,7 @@ public final class PartialRoutePlanner {
     }
 
     private static boolean protectedIncoming(RoutePoint p, LocalDate date, LocalDateTime now) {
-        return p.isVisited() || p.isManualTransport() || p.getTransportCost() != null
+        return p.hasTransportBooking() || p.isVisited() || p.isManualTransport() || p.getTransportCost() != null
                 || p.getTransportCostSource() == CostSource.MANUAL || elapsed(p, date, now);
     }
 
