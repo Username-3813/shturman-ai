@@ -20,6 +20,16 @@ import ru.shturmanai.exception.NotFoundException;
 import ru.shturmanai.integration.catalog.CatalogOpeningHours;
 import ru.shturmanai.integration.catalog.CatalogPlace;
 import ru.shturmanai.repository.DayPlanRepository;
+import ru.shturmanai.repository.TripRepository;
+import ru.shturmanai.repository.AiGenerationJobRepository;
+import ru.shturmanai.ai.CatalogCandidates;
+import ru.shturmanai.ai.DailyAgenda;
+import ru.shturmanai.ai.ManualPlaceInsertion;
+import ru.shturmanai.ai.OpeningWindowSnapshot;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import ru.shturmanai.repository.RoutePointRepository;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -41,56 +51,102 @@ public class CatalogPointWriter {
     private final BudgetRecalculator budget;
     private final JsonMapper json;
     private final PlannerProfileService profiles;
+    private final AiGenerationJobRepository jobs;
+    private final TripRepository tripRepository;
 
     public CatalogPointWriter(TripService trips, RoutePointRepository points, DayPlanRepository days,
                               ServerRulesRouteBuilder planner, BudgetRecalculator budget, JsonMapper json,
-                              PlannerProfileService profiles) {
-        this.trips = trips; this.points = points; this.days = days; this.planner = planner; this.budget = budget; this.json = json; this.profiles=profiles;
+                              PlannerProfileService profiles, AiGenerationJobRepository jobs, TripRepository tripRepository) {
+        this.trips = trips; this.points = points; this.days = days; this.planner = planner; this.budget = budget; this.json = json; this.profiles=profiles; this.jobs=jobs; this.tripRepository=tripRepository;
+    }
+
+    public record InsertResponse(Long tripId, Long dayId, Long routeVersion, PointResponse point,
+                                 List<PointResponse> points, List<String> warnings) {}
+
+    /** До внешнего запроса и после захвата блокировки; никакой платной операции внутри записи. */
+    void checkInsert(Trip trip, DayPlan day, Long owner, AddPlaceRequest request) {
+        if(request==null || request.externalId()==null || !request.externalId().matches("[A-Za-z0-9_:@.-]{1,128}"))
+            throw new BadRequestException("Для посещения требуется подтверждённый ID 2ГИС");
+        CatalogPointService.checkVersion(trip,request.expectedRouteVersion());
+        if(jobs.existsByTripIdAndStatusIn(trip.getId(),List.of(AiJobStatus.PENDING,AiJobStatus.RUNNING)))
+            throw new ConflictException("Дождись завершения генерации");
+        var profile=profiles.current();
+        var planning=DailyPlanningService.request(trip,profile);
+        var now=LocalDateTime.now(ZoneId.of(trip.getCityTimezone()));
+        ManualPlaceInsertion.validateDate(planning,day.getDate(),request.startTime(),request.endTime(),now,trip.hasLogisticsBookings());
+        if(points.findByDayPlanTripIdOrderByOrder(trip.getId()).stream().anyMatch(p->request.externalId().equals(p.getDgisId())))
+            throw new ConflictException("Это место уже есть в маршруте");
+        if(!Boolean.TRUE.equals(request.allowRevisit()) && !points.findVisitedIds(owner,List.of(request.externalId())).isEmpty())
+            throw new ConflictException("Место уже посещено. Для повторного посещения требуется подтверждение");
+        var ordered=points.findByDayPlanIdOrderByOrderIndex(day.getId());
+        int index=ManualPlaceInsertion.insertionIndex(planning,ordered,request.startTime(),request.endTime());
+        if(index<ordered.size()) {
+            var next=ordered.get(index);
+            ManualPlaceInsertion.validateSuccessor(next,day.getDate(),now,budget.hasLinkedExpenses(next.getId(),BudgetArticleKind.TRANSPORT));
+        }
     }
 
     @Transactional
-    public PointResponse addToDay(Long userId, Long tripId, Long dayId, Long expectedVersion,
-                                  AddPlaceRequest request, CatalogPlace verified) {
-        Trip trip = trips.lockOwnedEditable(userId, tripId);
-        CatalogPointService.checkVersion(trip, expectedVersion);
-        if (trip.getLogistics()!=null || trip.getDailyPlanning()!=null) throw new ConflictException("Добавление точки без расписания недоступно при настроенных дневных ограничениях");
-        DayPlan day = days.findByIdAndTripId(dayId, tripId).orElseThrow(() -> new NotFoundException("День не найден"));
-        if (trip.isRestDay(day.getDate())) throw new ConflictException("Сначала сними отметку дня отдыха");
-        if (verified == null && request.externalId() != null && !request.externalId().isBlank())
+    public InsertResponse addToDay(Long userId, Long tripId, Long dayId, AddPlaceRequest request, CatalogPlace verified) {
+        Trip trip=trips.lockOwnedEditable(userId,tripId);
+        DayPlan day=days.findByIdAndTripId(dayId,tripId).orElseThrow(()->new NotFoundException("День не найден"));
+        checkInsert(trip,day,userId,request);
+        verified=CatalogCandidates.normalize(verified);
+        if(verified==null || !request.externalId().equals(verified.externalId()))
             throw new BadRequestException("Место не подтверждено каталогом");
-        if (verified != null && (!verified.externalId().equals(request.externalId())
-                || points.findByDayPlanTripIdOrderByOrder(tripId).stream()
-                    .anyMatch(p -> verified.externalId().equals(p.getDgisId()))))
-            throw new ConflictException("Это место уже есть в маршруте или ID изменился");
-        RoutePoint point = new RoutePoint();
-        point.setDayPlanId(day.getId());
-        point.setSource(PointSource.USER);
-        if (verified == null) {
-            point.setName(request.name().trim());
-            point.setAddress(request.address() == null || request.address().isBlank() ? null : request.address().trim());
-            point.setLatitude(request.latitude().setScale(6, java.math.RoundingMode.HALF_UP));
-            point.setLongitude(request.longitude().setScale(6, java.math.RoundingMode.HALF_UP));
-            point.setType(PlaceSearchService.mapType(request.rubrics()));
-        } else {
-            point.setSource(PointSource.EXTERNAL);
-            point.setName(verified.name());
-            point.setAddress(verified.address());
-            point.setLatitude(verified.latitude());
-            point.setLongitude(verified.longitude());
-            point.setType(PlaceSearchService.mapType(verified.rubrics()));
-            point.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(verified));
-            point.setDgisId(verified.externalId());
-            point.setCatalogVerifiedAt(LocalDateTime.now(ZoneOffset.UTC));
-            point.setOpeningWindows(ru.shturmanai.ai.OpeningWindowSnapshot.capture(verified.openingHours(),day.getDate()));
-        }
-        point.setCostEstimate(null);
+
+        var profile=profiles.current();
+        var planning=DailyPlanningService.request(trip,profile);
+        var ordered=points.findByDayPlanIdOrderByOrderIndex(dayId);
+        var protectedRoads=new HashSet<Long>();
+        for(var p:ordered) if(budget.hasLinkedExpenses(p.getId(),BudgetArticleKind.TRANSPORT)) protectedRoads.add(p.getId());
+        var point=new RoutePoint();
+        point.setDayPlanId(dayId);
+        point.setSource(PointSource.EXTERNAL);
+        point.setName(verified.name());
+        point.setAddress(verified.address());
+        point.setLatitude(verified.latitude());
+        point.setLongitude(verified.longitude());
+        point.setType(PointType.valueOf(planner.typeOf(verified)));
+        point.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(verified));
+        point.setDgisId(verified.externalId());
+        point.setCatalogVerifiedAt(LocalDateTime.now(ZoneOffset.UTC));
+        point.setOpeningWindows(OpeningWindowSnapshot.capture(verified.openingHours(),day.getDate()));
+        point.setStartTime(request.startTime());
+        point.setEndTime(request.endTime());
+        point.setDurationMinutes((int)Duration.between(request.startTime(),request.endTime()).toMinutes());
+        point.setDescription("Выбрано пользователем из каталога 2ГИС");
+        point.setFixedTime(true);
         point.setCurrency(trip.getCurrency());
-        point.setOrderIndex(points.findMaxOrderIndex(day.getId()) + 1);
-        RoutePoint saved = points.save(point);
+        var agendas=new ArrayList<>(DailyAgenda.read(trip.getDailyAgenda()));
+        var oldAgenda=agendas.stream().filter(a->Objects.equals(a.dayId(),dayId)).findFirst().orElse(null);
+        var plan=ManualPlaceInsertion.plan(planning,day.getDate(),ordered,point,protectedRoads,
+                trip.hasLogisticsBookings(),oldAgenda==null?null:oldAgenda.schedule(),
+                LocalDateTime.now(ZoneId.of(trip.getCityTimezone())),Boolean.TRUE.equals(request.allowUnverifiedHours()));
+
+        // Полная проверка прошла: существующие посещения не перемещаются и не теряют цены или брони.
+        point.setOpeningHoursChecked(plan.openingHoursChecked());
+        ManualPlaceInsertion.road(point,plan.incoming());
+        point.setOrderIndex(plan.index()+1);
+        for(int i=0;i<ordered.size();i++) ordered.get(i).setOrderIndex(i<plan.index()?i+1:i+2);
+        if(plan.outgoing()!=null) ManualPlaceInsertion.road(ordered.get(plan.index()),plan.outgoing());
+        var saved=points.save(point);
+        if(ordered.isEmpty()) day.setTitle("День "+day.getDayNumber());
+        day.setSummary("Добавлено посещение из каталога 2ГИС");
+        if(trip.getDailyPlanning()!=null) {
+            agendas.removeIf(a->Objects.equals(a.dayId(),dayId));
+            agendas.add(new DailyAgenda.Day(dayId,day.getDate(),profile.version(),plan.agenda()));
+            agendas.sort(Comparator.comparing(DailyAgenda.Day::date));
+            trip.setDailyAgenda(DailyAgenda.write(agendas));
+        }
         trip.touchRoute();
         points.flush();
-        budget.recalculate(tripId, false);
-        return PointResponse.from(saved);
+        budget.recalculate(tripId,false);
+        tripRepository.flush();
+        var updated=new ArrayList<>(ordered);
+        updated.add(plan.index(),saved);
+        return new InsertResponse(tripId,dayId,trip.getVersion(),PointResponse.from(saved),
+                updated.stream().map(PointResponse::from).toList(),plan.warnings());
     }
 
     @Transactional

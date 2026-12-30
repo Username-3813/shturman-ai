@@ -3,7 +3,6 @@ package ru.shturmanai.service;
 import ru.shturmanai.dto.request.AddPlaceRequest;
 import ru.shturmanai.dto.response.PlaceResponse;
 import ru.shturmanai.dto.response.PointPhotosResponse;
-import ru.shturmanai.dto.response.PointResponse;
 import ru.shturmanai.entity.PointType;
 import ru.shturmanai.entity.DayPlan;
 import ru.shturmanai.entity.RoutePoint;
@@ -127,22 +126,14 @@ public class PlaceSearchService {
         return place;
     }
 
-    /** Проверяем место до блокировки поездки. В транзакции остаётся только запись. */
-    public PointResponse addPlaceToDay(Long userId, Long tripId, Long dayId, AddPlaceRequest request) {
-        Trip trip = tripService.getOwnedEditable(userId, tripId);
-        if (trip.getLogistics()!=null || trip.getDailyPlanning()!=null) throw new ru.shturmanai.exception.ConflictException("Добавление точки без расписания недоступно при настроенных дневных ограничениях");
-        var day=dayPlanRepository.findByIdAndTripId(dayId, tripId)
-                .orElseThrow(() -> new NotFoundException("День не найден"));
-        if (trip.isRestDay(day.getDate())) throw new ru.shturmanai.exception.ConflictException("Сначала сними отметку дня отдыха");
-        if (request.name() == null || request.name().isBlank())
-            throw new BadRequestException("Название места не должно быть пустым");
-        if (request.externalId() != null && !request.externalId().isBlank()
-                && routePointRepository.findByDayPlanTripIdOrderByOrder(tripId).stream()
-                        .anyMatch(p -> request.externalId().equals(p.getDgisId())))
-            throw new BadRequestException("Это место уже есть в маршруте");
-        CatalogPlace verified = request.externalId() == null || request.externalId().isBlank() ? null
-                : verifiedPlace(userId, trip, request.externalId());
-        return pointWriter.addToDay(userId, tripId, dayId, trip.getVersion(), request, verified);
+    /** Проверяем право, версию и ограничения до запроса; повторяем под блокировкой записи. */
+    public CatalogPointWriter.InsertResponse addPlaceToDay(Long userId, Long tripId, Long dayId, AddPlaceRequest request) {
+        Trip trip=tripService.getOwnedEditable(userId,tripId);
+        var day=dayPlanRepository.findByIdAndTripId(dayId,tripId)
+                .orElseThrow(()->new NotFoundException("День не найден"));
+        pointWriter.checkInsert(trip,day,userId,request);
+        var verified=verifiedPlace(userId,trip,request.externalId());
+        return pointWriter.addToDay(userId,tripId,dayId,request,verified);
     }
 
     private boolean belongsToTrip(RoutePoint point, Long tripId) {

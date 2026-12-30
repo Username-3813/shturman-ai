@@ -1915,6 +1915,83 @@ class GenerationQueueIntegrationTest {
         assertEquals(1,notifications.size());
     }
 
+    private ru.shturmanai.service.CatalogPointWriter insertionWriter() {
+        return app.getBean(ru.shturmanai.service.CatalogPointWriter.class);
+    }
+    private ru.shturmanai.dto.request.AddPlaceRequest insertionRequest(long version,String id,String start,String end) {
+        return new ru.shturmanai.dto.request.AddPlaceRequest(id,version,LocalTime.parse(start),LocalTime.parse(end),true,false);
+    }
+
+    @Test
+    void insertCatalogVisitInPlannedDayPreservesIdsPricesAndMeal() {
+        long owner=user(),member=user(),trip=trip(owner);var ids=optimizationRoute(trip);
+        long day=dayIds(trip).getFirst();
+        jdbc.update("UPDATE route_points SET transport_mode='METRO',transport_minutes=15 WHERE id=?",ids[1]);
+        var logistics=app.getBean(ru.shturmanai.service.TripLogisticsService.class);
+        logistics.save(owner,trip,new ru.shturmanai.service.TripLogisticsService.Update(routeVersion(trip),
+                LocalTime.of(9,0),null,ru.shturmanai.ai.TripLogistics.EMPTY));
+        var daily=app.getBean(ru.shturmanai.service.DailyPlanningService.class);
+        var meal=new ru.shturmanai.ai.DailyPlanningSettings.Meal(ru.shturmanai.ai.DailyPlanningSettings.MealKind.LUNCH,
+                ru.shturmanai.ai.DailyPlanningSettings.MealMode.BREAK,LocalTime.of(13,15),LocalTime.of(14,15),60,null,null);
+        daily.save(owner,trip,new ru.shturmanai.service.DailyPlanningService.Update(routeVersion(trip),
+                new ru.shturmanai.ai.DailyPlanningSettings(List.of(),List.of(meal))));
+        joinTrip(owner,trip,member);
+        long before=routeVersion(trip);
+        var input=insertionRequest(before,"insert-museum","11:15","11:45");
+        var result=insertionWriter().addToDay(owner,trip,day,input,planningPlace("insert-museum"));
+        long added=result.point().id();
+        assertEquals(List.of(ids[0],added,ids[1]),pointsOfDay(day));
+        assertEquals(routeVersion(trip),result.routeVersion());assertTrue(result.routeVersion()>before);
+        assertEquals("insert-museum",result.point().dgisId());assertTrue(result.point().fixedTime());
+        assertNull(result.point().costEstimate());assertFalse(result.point().openingHoursChecked());
+        assertEquals(LocalTime.of(11,15),result.point().startTime());
+        assertEquals("WALK",result.points().getLast().transportFromPrevious().mode());
+        assertNull(result.points().getLast().transportFromPrevious().cost());
+        assertEquals(0,new java.math.BigDecimal("2000").compareTo(result.points().getLast().costEstimate()));
+        assertEquals(LocalTime.NOON,result.points().getLast().startTime());
+        assertEquals(LocalTime.of(13,15),daily.get(owner,trip).days().getFirst().schedule().blocks().getFirst().start());
+        assertEquals(1,app.getBean(ru.shturmanai.service.TripNotificationService.class).inbox(member,true,10).size());
+        assertThrows(RouteChangedException.class,()->insertionWriter().addToDay(owner,trip,day,input,planningPlace("insert-museum")));
+        assertEquals(3,optimizationPoints(trip));
+    }
+
+    @Test
+    void insertCatalogVisitCannotDetachPaidRoadAndRollsBackOnOverlap() {
+        long owner=user(),trip=trip(owner);var ids=optimizationRoute(trip);
+        long day=dayIds(trip).getFirst();
+        jdbc.update("UPDATE route_points SET transport_mode='METRO',transport_minutes=15 WHERE id=?",ids[1]);
+        long before=routeVersion(trip);
+        var a=pointSnapshot(ids[0]);var b=pointSnapshot(ids[1]);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->insertionWriter().addToDay(owner,trip,day,
+                insertionRequest(before,"new-museum","10:30","11:30"),planningPlace("new-museum")));
+        assertEquals(a,pointSnapshot(ids[0]));assertEquals(b,pointSnapshot(ids[1]));
+        jdbc.update("""
+                INSERT INTO expenses(trip_id,day_plan_id,category,amount,created_by,route_point_id,article_kind,
+                    created_at,updated_at) VALUES (?,?,'TRANSPORT',120,?,?,'TRANSPORT',NOW(),NOW())
+                """,trip,day,owner,ids[1]);
+        long version=routeVersion(trip);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->insertionWriter().addToDay(owner,trip,day,
+                insertionRequest(version,"new-museum","11:15","11:45"),planningPlace("new-museum")));
+        assertEquals(version,routeVersion(trip));assertEquals(List.of(ids[0],ids[1]),pointsOfDay(day));
+        assertEquals(day,jdbc.queryForObject("SELECT day_plan_id FROM expenses WHERE route_point_id=?",Long.class,ids[1]));
+        assertEquals(a,pointSnapshot(ids[0]));assertEquals(b,pointSnapshot(ids[1]));
+    }
+
+    @Test
+    void insertionRejectsUnverifiedPlaceAndForeignParticipantAndDuplicate() {
+        long owner=user(),member=user(),other=user(),trip=trip(owner),foreign=trip(other);
+        var ids=optimizationRoute(trip);optimizationRoute(foreign);joinTrip(owner,trip,member);
+        long day=dayIds(trip).getFirst(),foreignDay=dayIds(foreign).getFirst(),before=routeVersion(trip);
+        var input=insertionRequest(before,"new-museum","14:00","15:00");
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->insertionWriter().addToDay(member,trip,day,input,planningPlace("new-museum")));
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->insertionWriter().addToDay(owner,trip,foreignDay,input,planningPlace("new-museum")));
+        assertThrows(BadRequestException.class,()->insertionWriter().addToDay(owner,trip,day,input,null));
+        assertThrows(BadRequestException.class,()->insertionWriter().addToDay(owner,trip,day,input,planningPlace("wrong-id")));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->insertionWriter().addToDay(owner,trip,day,
+                insertionRequest(before,"dgis-0","14:00","15:00"),planningPlace("dgis-0")));
+        assertEquals(before,routeVersion(trip));assertEquals(List.of(ids[0],ids[1]),pointsOfDay(day));
+    }
+
     private ru.shturmanai.service.BookingService bookings() {
         return app.getBean(ru.shturmanai.service.BookingService.class);
     }

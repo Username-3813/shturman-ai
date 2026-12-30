@@ -3,7 +3,7 @@ package ru.shturmanai.controller;
 import ru.shturmanai.dto.request.AddPlaceRequest;
 import ru.shturmanai.dto.response.PlaceResponse;
 import ru.shturmanai.dto.response.PointPhotosResponse;
-import ru.shturmanai.dto.response.PointResponse;
+import ru.shturmanai.service.CatalogPointWriter;
 import ru.shturmanai.security.AuthUser;
 import ru.shturmanai.service.PlaceSearchService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -56,20 +56,21 @@ public class PlaceController {
 
     @PostMapping("/trips/{tripId}/days/{dayId}/places")
     @Operation(summary = "Добавить место из поиска в день маршрута",
-            description = "Точка добавляется в конец дня без времени (можно задать позже). Стоимость 0 ₽.")
+            description = "Вставляет подтверждённое посещение в свободный интервал, проверяя версию, часы, логистику, дороги и бюджет. Цена неизвестна до подтверждения.")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "Точка создана"),
             @ApiResponse(responseCode = "400", description = "Некорректные данные места"),
             @ApiResponse(responseCode = "401", description = "Нет или недействителен токен"),
             @ApiResponse(responseCode = "404", description = "Поездка или день не найдены"),
+            @ApiResponse(responseCode = "409", description = "Конфликт версии, расписания или защищённой дороги"),
             @ApiResponse(responseCode = "422", description = "Маршрут не редактируется в статусе поездки")
     })
-    public ResponseEntity<PointResponse> addPlace(
+    public ResponseEntity<CatalogPointWriter.InsertResponse> addPlace(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
             @PathVariable Long tripId,
             @PathVariable Long dayId,
             @Valid @RequestBody AddPlaceRequest request) {
-        PointResponse created = placeSearchService.addPlaceToDay(authUser.id(), tripId, dayId, request);
+        var created = placeSearchService.addPlaceToDay(authUser.id(), tripId, dayId, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 

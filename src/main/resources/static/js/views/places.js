@@ -20,14 +20,7 @@ function placeCard(place, dayOptions) {
                onerror="this.style.display='none'">`
         : `<div class="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-300">
                <i class="fa-solid fa-image text-2xl"></i></div>`;
-    const payload = esc(JSON.stringify({
-        name: place.name,
-        address: place.address || '',
-        latitude: place.latitude,
-        longitude: place.longitude,
-        externalId: place.id || '',
-        rubrics: place.rubrics || []
-    }));
+    const payload = esc(JSON.stringify({externalId: place.id || ''}));
     return `
     <div data-card class="flex gap-3 rounded-2xl border border-slate-100 bg-white p-3 shadow-sm">
         ${photo}
@@ -40,6 +33,18 @@ function placeCard(place, dayOptions) {
                         ${place.reviewsCount != null ? `<span class="text-xs text-slate-400">${esc(place.reviewsCount)} отзывов</span>` : ''}</div>
                     ${rubricChips(place.rubrics)}
                 </div>
+            </div>
+            <div class="mt-2 flex flex-wrap gap-2 text-sm">
+                <label class="flex items-center gap-1">Начало
+                    <input data-start type="time" step="60" required class="rounded-lg border border-slate-300 px-2 py-1">
+                </label>
+                <label class="flex items-center gap-1">Конец
+                    <input data-end type="time" step="60" required class="rounded-lg border border-slate-300 px-2 py-1">
+                </label>
+            </div>
+            <div class="mt-2 flex flex-col gap-1 text-xs text-slate-600">
+                <label><input data-hours type="checkbox"> Согласен добавить при неизвестных часах работы</label>
+                <label><input data-revisit type="checkbox"> Хочу повторно посетить место, если уже был здесь</label>
             </div>
             <div class="mt-2 flex items-center gap-2">
                 <select data-day-select class="grow rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-700">
@@ -87,6 +92,8 @@ export function openPlaceSearch(ctx) {
         <div data-results class="mt-4 max-h-[55vh] space-y-3 overflow-y-auto pr-1">${emptyState(ctx.trip.city)}</div>`
     });
 
+    let expectedRouteVersion = ctx.trip.version;
+    let adding = false;
     const results = m.root.querySelector('[data-results]');
     const form = m.root.querySelector('[data-search]');
 
@@ -121,7 +128,7 @@ export function openPlaceSearch(ctx) {
 
     results.addEventListener('click', async (event) => {
         const button = event.target.closest('[data-add]');
-        if (!button) return;
+        if (!button || adding || button.disabled) return;
         const card = button.closest('[data-card]');
         const dayId = card.querySelector('[data-day-select]').value;
         let payload;
@@ -131,15 +138,32 @@ export function openPlaceSearch(ctx) {
             toast('Не удалось прочитать данные места', 'error');
             return;
         }
+        payload.startTime = card.querySelector('[data-start]').value;
+        payload.endTime = card.querySelector('[data-end]').value;
+        payload.expectedRouteVersion = expectedRouteVersion;
+        payload.allowUnverifiedHours = card.querySelector('[data-hours]').checked;
+        payload.allowRevisit = card.querySelector('[data-revisit]').checked;
+        if (!payload.externalId || !payload.startTime || !payload.endTime || payload.startTime >= payload.endTime) {
+            toast('Выбери подтверждённое место и укажи начало и конец посещения', 'error');
+            return;
+        }
+        adding = true;
         setBusy(button, true, 'Добавляем...');
         try {
-            await post(`/api/v1/trips/${ctx.id}/days/${dayId}/places`, payload);
+            const result = await post(`/api/v1/trips/${ctx.id}/days/${dayId}/places`, payload);
+            expectedRouteVersion = result.routeVersion;
+            if (result.warnings?.includes('OPENING_HOURS_UNVERIFIED')) {
+                toast('Часы работы не подтверждены. Проверь их перед поездкой.', 'info');
+            }
+            if (result.warnings?.includes('TRANSPORT_ESTIMATED')) {
+                toast('Время новых переездов оценочное, цена пока неизвестна.', 'info');
+            }
             const day = ctx.itinerary.days.find((d) => String(d.id) === String(dayId));
             try { localStorage.setItem(dayKey, String(dayId)); } catch (e) { /* без localStorage */ }
             toast(day ? `Добавлено в День ${day.dayNumber}${day.title ? ' — ' + day.title : ''}` : 'Место добавлено в маршрут', 'success');
             button.disabled = true;
             button.innerHTML = '<i class="fa-solid fa-check"></i> Добавлено';
-            ctx.refresh().catch(() => {});
+            await ctx.refresh().catch(() => {});
         } catch (err) {
             setBusy(button, false);
             if (err instanceof ApiError) {
@@ -147,6 +171,8 @@ export function openPlaceSearch(ctx) {
             } else {
                 throw err;
             }
+        } finally {
+            adding = false;
         }
     });
 }

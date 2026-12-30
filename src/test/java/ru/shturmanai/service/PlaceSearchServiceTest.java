@@ -45,6 +45,8 @@ class PlaceSearchServiceTest {
     @Mock private RoutePointRepository routePointRepository;
     @Mock private DgisCatalogClient catalogClient;
     @Mock private BudgetRecalculator budgetRecalculator;
+    @Mock private ru.shturmanai.repository.AiGenerationJobRepository jobs;
+    @Mock private ru.shturmanai.repository.TripRepository tripRepository;
     @Mock private ru.shturmanai.service.quota.QuotaService quotaService;
     @Mock private ru.shturmanai.service.SwitchService switchService;
 
@@ -59,7 +61,7 @@ class PlaceSearchServiceTest {
         org.mockito.Mockito.lenient().when(profiles.current()).thenReturn(ru.shturmanai.ai.PlannerProfile.DEFAULT);
         writer = new CatalogPointWriter(tripService, routePointRepository, dayPlanRepository,
                 new ru.shturmanai.ai.ServerRulesRouteBuilder(), budgetRecalculator,
-                tools.jackson.databind.json.JsonMapper.builder().build(),profiles);
+                tools.jackson.databind.json.JsonMapper.builder().build(),profiles,jobs,tripRepository);
         service = new PlaceSearchService(tripService, dayPlanRepository, routePointRepository,
                 catalogClient, writer, quotaService, switchService, 10, 6);
         trip = new Trip();
@@ -71,6 +73,9 @@ class PlaceSearchServiceTest {
         trip.setCityLatitude(new BigDecimal("55.796289"));
         trip.setCityLongitude(new BigDecimal("49.108795"));
         trip.setStatus(TripStatus.DRAFT);
+        trip.setCityTimezone("Europe/Moscow");
+        trip.setStartDate(java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).plusDays(2));
+        trip.setEndDate(trip.getStartDate().plusDays(2));
     }
 
     private CatalogPlace place(String name, List<String> rubrics) {
@@ -176,20 +181,20 @@ class PlaceSearchServiceTest {
             day.setId(10L);
             day.setTripId(1L);
             day.setDayNumber(2);
+            day.setDate(trip.getStartDate().plusDays(1));
         }
 
-        private AddPlaceRequest request(List<String> rubrics) {
-            return new AddPlaceRequest("Казанский кремль", "ул. Кремлёвская, 1",
-                    new BigDecimal("55.796289"), new BigDecimal("49.108795"), "100500", rubrics);
+        private AddPlaceRequest request() {
+            return new AddPlaceRequest("100500",1L,java.time.LocalTime.of(10,0),
+                    java.time.LocalTime.of(11,0),true,false);
         }
 
         @Test
-        @DisplayName("добавляет точку: EXTERNAL, в конец дня, тип по рубрикам, бюджет пересчитывается")
+        @DisplayName("добавляет подтверждённое посещение с фиксированным временем и пересчётом бюджета")
         void addsPoint() {
             when(tripService.getOwnedEditable(7L, 1L)).thenReturn(trip);
             when(tripService.lockOwnedEditable(7L, 1L)).thenReturn(trip);
             when(dayPlanRepository.findByIdAndTripId(10L, 1L)).thenReturn(Optional.of(day));
-            when(routePointRepository.findMaxOrderIndex(10L)).thenReturn(2);
             when(catalogClient.byId("100500")).thenReturn(Optional.of(place("Казанский кремль", List.of("Музеи"))));
             when(routePointRepository.save(any(RoutePoint.class)))
                     .thenAnswer(invocation -> {
@@ -200,9 +205,8 @@ class PlaceSearchServiceTest {
                         return saved;
                     });
 
-            PointResponse response = service.addPlaceToDay(7L, 1L, 10L,
-                    new AddPlaceRequest("Подмена названия", "Подмена адреса", new BigDecimal("1"),
-                            new BigDecimal("2"), "100500", List.of("Кафе")));
+            var result=service.addPlaceToDay(7L,1L,10L,request());
+            PointResponse response=result.point();
 
             ArgumentCaptor<RoutePoint> captor = ArgumentCaptor.forClass(RoutePoint.class);
             verify(routePointRepository).save(captor.capture());
@@ -212,7 +216,10 @@ class PlaceSearchServiceTest {
             assertThat(saved.getAddress()).isEqualTo("ул. Кремлёвская, 1");
             assertThat(saved.getSource()).isEqualTo(PointSource.EXTERNAL);
             assertThat(saved.getType()).isEqualTo(PointType.ATTRACTION);
-            assertThat(saved.getOrderIndex()).isEqualTo(3);
+            assertThat(saved.getOrderIndex()).isEqualTo(1);
+            assertThat(saved.getStartTime()).isEqualTo(java.time.LocalTime.of(10,0));
+            assertThat(saved.isFixedTime()).isTrue();
+            assertThat(result.warnings()).contains("OPENING_HOURS_UNVERIFIED","VISIT_PRICE_UNKNOWN");
             assertThat(saved.getCostEstimate()).isNull();
             assertThat(saved.getLatitude().scale()).isLessThanOrEqualTo(6);
             assertThat(response.name()).isEqualTo("Казанский кремль");
@@ -228,35 +235,77 @@ class PlaceSearchServiceTest {
             when(tripService.getOwnedEditable(7L, 1L)).thenReturn(trip);
             when(dayPlanRepository.findByIdAndTripId(10L, 1L)).thenReturn(Optional.empty());
 
-            assertThatThrownBy(() -> service.addPlaceToDay(7L, 1L, 10L, request(List.of())))
+            assertThatThrownBy(() -> service.addPlaceToDay(7L, 1L, 10L, request()))
                     .isInstanceOf(NotFoundException.class);
         }
 
         @Test
         @DisplayName("день отдыха нельзя заполнить через поиск: без запроса к каталогу")
         void restDayRejectsBeforeCatalogCall() {
-            day.setDate(java.time.LocalDate.of(2027, 5, 11));
+            day.setDate(trip.getStartDate().plusDays(1));
             trip.setRestDays(List.of(day.getDate()));
             when(tripService.getOwnedEditable(7L, 1L)).thenReturn(trip);
             when(dayPlanRepository.findByIdAndTripId(10L, 1L)).thenReturn(Optional.of(day));
 
-            assertThatThrownBy(() -> service.addPlaceToDay(7L, 1L, 10L, request(List.of())))
+            assertThatThrownBy(() -> service.addPlaceToDay(7L, 1L, 10L, request()))
                     .isInstanceOf(ru.shturmanai.exception.ConflictException.class);
             verify(catalogClient, never()).byId(anyString());
             verify(tripService, never()).lockOwnedEditable(7L, 1L);
         }
 
         @Test
-        @DisplayName("пустое имя → BadRequestException")
-        void blankName() {
-            when(tripService.getOwnedEditable(7L, 1L)).thenReturn(trip);
-            when(dayPlanRepository.findByIdAndTripId(10L, 1L)).thenReturn(Optional.of(day));
-            AddPlaceRequest blank = new AddPlaceRequest("   ", null,
-                    new BigDecimal("55.7"), new BigDecimal("49.1"), null, List.of());
-
-            assertThatThrownBy(() -> service.addPlaceToDay(7L, 1L, 10L, blank))
-                    .isInstanceOf(BadRequestException.class);
+        @DisplayName("без ID нельзя добавлять посещение и обращаться к 2ГИС")
+        void missingId() {
+            when(tripService.getOwnedEditable(7L,1L)).thenReturn(trip);
+            when(dayPlanRepository.findByIdAndTripId(10L,1L)).thenReturn(Optional.of(day));
+            var invalid=new AddPlaceRequest(null,1L,java.time.LocalTime.of(10,0),java.time.LocalTime.of(11,0),true,false);
+            assertThatThrownBy(()->service.addPlaceToDay(7L,1L,10L,invalid)).isInstanceOf(BadRequestException.class);
+            verify(catalogClient,never()).byId(anyString());
+            verify(routePointRepository,never()).save(any(RoutePoint.class));
         }
+
+        @Test
+        void staleVersionRejectedBeforeCatalog() {
+            when(tripService.getOwnedEditable(7L,1L)).thenReturn(trip);
+            when(dayPlanRepository.findByIdAndTripId(10L,1L)).thenReturn(Optional.of(day));
+            trip.setVersion(2L);
+            assertThatThrownBy(()->service.addPlaceToDay(7L,1L,10L,request()))
+                    .isInstanceOf(ru.shturmanai.exception.RouteChangedException.class);
+            verify(catalogClient,never()).byId(anyString());
+        }
+
+        @Test
+        void activeJobRejectedBeforeCatalog() {
+            when(tripService.getOwnedEditable(7L,1L)).thenReturn(trip);
+            when(dayPlanRepository.findByIdAndTripId(10L,1L)).thenReturn(Optional.of(day));
+            when(jobs.existsByTripIdAndStatusIn(1L,List.of(ru.shturmanai.entity.AiJobStatus.PENDING,
+                    ru.shturmanai.entity.AiJobStatus.RUNNING))).thenReturn(true);
+            assertThatThrownBy(()->service.addPlaceToDay(7L,1L,10L,request()))
+                    .isInstanceOf(ru.shturmanai.exception.ConflictException.class);
+            verify(catalogClient,never()).byId(anyString());
+        }
+
+        @Test
+        void rejectsMismatchingCatalogId() {
+            when(tripService.getOwnedEditable(7L,1L)).thenReturn(trip);
+            when(dayPlanRepository.findByIdAndTripId(10L,1L)).thenReturn(Optional.of(day));
+            var other=new CatalogPlace("different-id","Другое место","Адрес",trip.getCityLatitude(),trip.getCityLongitude(),
+                    null,null,List.of("Музеи"),List.of(),"branch");
+            when(catalogClient.byId("100500")).thenReturn(Optional.of(other));
+            assertThatThrownBy(()->service.addPlaceToDay(7L,1L,10L,request())).isInstanceOf(NotFoundException.class);
+            verify(routePointRepository,never()).save(any(RoutePoint.class));
+        }
+
+        @Test
+        void visitedPlaceRequiresConsentBeforeCatalog() {
+            when(tripService.getOwnedEditable(7L,1L)).thenReturn(trip);
+            when(dayPlanRepository.findByIdAndTripId(10L,1L)).thenReturn(Optional.of(day));
+            when(routePointRepository.findVisitedIds(7L,List.of("100500"))).thenReturn(List.of("100500"));
+            assertThatThrownBy(()->service.addPlaceToDay(7L,1L,10L,request()))
+                    .isInstanceOf(ru.shturmanai.exception.ConflictException.class);
+            verify(catalogClient,never()).byId(anyString());
+        }
+
     }
 
     @Test
