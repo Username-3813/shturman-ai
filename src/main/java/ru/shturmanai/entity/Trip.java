@@ -76,6 +76,13 @@ public class Trip {
     private String dailyPlanning;
     @Column(name = "daily_agenda", columnDefinition = "TEXT")
     private String dailyAgenda;
+
+    @Column(name = "rest_days", columnDefinition = "TEXT")
+    private String restDays;
+
+    public List<LocalDate> restDays() { return ru.shturmanai.ai.RestDays.read(restDays); }
+    public boolean isRestDay(LocalDate date) { return date != null && restDays().contains(date); }
+    public void setRestDays(List<LocalDate> dates) { restDays = ru.shturmanai.ai.RestDays.write(dates); }
     @com.fasterxml.jackson.annotation.JsonIgnore
     public String getDailyPlanning() { return dailyPlanning; }
     public void setDailyPlanning(String value) { dailyPlanning=value; }

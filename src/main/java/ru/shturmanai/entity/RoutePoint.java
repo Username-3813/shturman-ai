@@ -80,6 +80,18 @@ public class RoutePoint {
     @Column(name = "manual_transport", nullable = false)
     private boolean manualTransport;
 
+    @Column(name = "fixed_time", nullable = false)
+    private boolean fixedTime;
+
+    @Column(name = "opening_windows", columnDefinition = "TEXT")
+    private String openingWindows;
+
+    public String openingWindows() { return openingWindows; }
+    public void setOpeningWindows(String value) { openingWindows=value; }
+
+    public boolean isFixedTime() { return fixedTime; }
+    public void setFixedTime(boolean value) { fixedTime = value; }
+
     public boolean isPinned() { return pinned; }
     public void setPinned(boolean value) { pinned = value; }
     public boolean isManualTransport() { return manualTransport; }

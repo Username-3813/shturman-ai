@@ -60,6 +60,8 @@ public class ServerRulesRouteBuilder {
     public String build(RouteGenerationRequest request, List<CatalogPlace> candidates, SelectionMode mode) {
         long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
         if (days < 1 || days > 14) throw new AiResponseException("INVALID_TRIP_DATES");
+        RestDays.validate(request.constraints().restDays(),request.startDate(),request.endDate());
+        if (request.constraints().activeDays(request.startDate(),request.endDate()) == 0) throw new AiResponseException("ALL_REST_DAYS");
         PacePolicy policy = policy(request);
         List<CatalogPlace> pool = new ArrayList<>(CatalogCandidates.index(candidates).values());
 
@@ -80,6 +82,11 @@ public class ServerRulesRouteBuilder {
         }
         for (int dayIndex = 0; dayIndex < days; dayIndex++) {
             LocalDate date = request.startDate().plusDays(dayIndex);
+            if (request.constraints().isRestDay(date)) {
+                if (dayIndex > 0) daysJson.append(',');
+                appendDay(daysJson,date,List.of(),mode,request);
+                continue;
+            }
             if (request.constraints().logistics()!=null) {
                 if (request.constraints().origin(date,request.startDate(),request.latitude(),request.longitude())==null)
                     warnings.add("ORIGIN_NOT_SET: "+date+", дорога до первого посещения исключена");
@@ -87,7 +94,7 @@ public class ServerRulesRouteBuilder {
                     warnings.add("DESTINATION_NOT_SET: "+date+", дорога после последнего посещения исключена");
             }
             int target = Math.min(policy.maxPointsPerDay(), Math.max(required.size(),
-                    (int) Math.ceil((double) pool.size() / (days - dayIndex))));
+                    (int) Math.ceil((double) pool.size() / request.constraints().activeDays(date,request.endDate()))));
             List<PlannedPoint> planned = planDay(pool, policy, request, target, date, required);
             if(request.constraints().dailyPlanning()!=null) {
                 var schedule=agenda(request,date,planned);
@@ -423,8 +430,8 @@ public class ServerRulesRouteBuilder {
     private void appendDay(StringBuilder sb, LocalDate date, List<PlannedPoint> planned,
                            SelectionMode mode, RouteGenerationRequest request) {
         sb.append("{\"date\":\"").append(date).append("\",");
-        sb.append("\"title\":\"День ").append(date).append("\",");
-        sb.append("\"summary\":").append(quote(planned.isEmpty()
+        sb.append("\"title\":").append(quote(request.constraints().isRestDay(date) ? "День отдыха" : "День " + date)).append(',');
+        sb.append("\"summary\":").append(quote(request.constraints().isRestDay(date) ? "День отдыха без запланированных посещений" : planned.isEmpty()
                 ? "Свободное время: нет подходящих подтверждённых мест"
                 : "Расписание составлено сервером по каталогу 2ГИС")).append(',');
         sb.append("\"points\":[");

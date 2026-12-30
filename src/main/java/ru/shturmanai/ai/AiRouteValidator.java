@@ -142,6 +142,8 @@ public class AiRouteValidator {
         Set<String> used = new HashSet<>();
         PacePolicy policy = ServerRulesRouteBuilder.policy(request);
         long dayCount = java.time.temporal.ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
+        try {RestDays.validate(request.constraints().restDays(),request.startDate(),request.endDate());}
+        catch(IllegalArgumentException ex) {throw invalidCatalog();}
         if (dayCount < 1 || dayCount > 14 || response.days() == null || response.days().size() != dayCount)
             throw invalidCatalog();
         for (int i = 0; i < dayCount; i++) {
@@ -149,6 +151,11 @@ public class AiRouteValidator {
             LocalDate date = request.startDate().plusDays(i);
             if (day == null || !date.toString().equals(day.date()) || day.points() == null
                     || day.points().size() > policy.maxPointsPerDay()) throw invalidCatalog();
+            if (request.constraints().isRestDay(date)) {
+                if (!day.points().isEmpty()) throw invalidCatalog();
+                days.add(new ValidDay(date,"День отдыха","День отдыха без запланированных посещений",List.of()));
+                continue;
+            }
             List<ValidPoint> points = new ArrayList<>();
             ValidPoint previous = null;
             var planner=new ServerRulesRouteBuilder();

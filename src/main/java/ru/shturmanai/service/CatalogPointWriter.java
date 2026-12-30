@@ -55,6 +55,7 @@ public class CatalogPointWriter {
         CatalogPointService.checkVersion(trip, expectedVersion);
         if (trip.getLogistics()!=null || trip.getDailyPlanning()!=null) throw new ConflictException("Добавление точки без расписания недоступно при настроенных дневных ограничениях");
         DayPlan day = days.findByIdAndTripId(dayId, tripId).orElseThrow(() -> new NotFoundException("День не найден"));
+        if (trip.isRestDay(day.getDate())) throw new ConflictException("Сначала сними отметку дня отдыха");
         if (verified == null && request.externalId() != null && !request.externalId().isBlank())
             throw new BadRequestException("Место не подтверждено каталогом");
         if (verified != null && (!verified.externalId().equals(request.externalId())
@@ -80,6 +81,7 @@ public class CatalogPointWriter {
             point.setExposure(ru.shturmanai.ai.PlaceExposureClassifier.classify(verified));
             point.setDgisId(verified.externalId());
             point.setCatalogVerifiedAt(LocalDateTime.now(ZoneOffset.UTC));
+            point.setOpeningWindows(ru.shturmanai.ai.OpeningWindowSnapshot.capture(verified.openingHours(),day.getDate()));
         }
         point.setCostEstimate(null);
         point.setCurrency(trip.getCurrency());
@@ -193,6 +195,7 @@ public class CatalogPointWriter {
         old.setDgisId(catalog.externalId());
         old.setCatalogVerifiedAt(LocalDateTime.now(ZoneOffset.UTC));
         old.setOpeningHoursChecked(CatalogOpeningHours.known(catalog.openingHours(), day.getDate()));
+        old.setOpeningWindows(ru.shturmanai.ai.OpeningWindowSnapshot.capture(catalog.openingHours(),day.getDate()));
         old.setName(catalog.name());
         old.setAddress(catalog.address());
         old.setLatitude(catalog.latitude());

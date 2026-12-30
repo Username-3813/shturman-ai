@@ -110,7 +110,7 @@ public class AiJobService {
         }
 
         var existingPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(tripId);
-        if (regenerate && existingPoints.stream().anyMatch(p -> p.hasBooking() || p.isVisited() || p.isPinned() || p.isManualTransport()
+        if (regenerate && existingPoints.stream().anyMatch(p -> p.isFixedTime() || p.hasBooking() || p.isVisited() || p.isPinned() || p.isManualTransport()
                 || p.getSource() == ru.shturmanai.entity.PointSource.USER || p.getSource() == ru.shturmanai.entity.PointSource.EXTERNAL))
             throw new ConflictException("Полное перестроение удалило бы защищённые точки. Используй частичное перестроение");
         var planning = request == null ? null : request.planning();
@@ -133,8 +133,10 @@ public class AiJobService {
             catch(IllegalArgumentException ex) {throw new BadRequestException(ex.getMessage());}
         }
         var constraints = new PlanningConstraints(arrival, departure, List.copyOf(required),
-                planning != null && Boolean.TRUE.equals(planning.allowRevisit()), logistics,daily);
-        if (constraints.logistics()!=null || daily!=null) {
+                planning != null && Boolean.TRUE.equals(planning.allowRevisit()), logistics,daily,trip.restDays());
+        if (constraints.activeDays(trip.getStartDate(),trip.getEndDate()) == 0)
+            throw new ConflictException("Все дни отмечены как отдых. Сними отметку хотя бы с одного дня для генерации");
+        if (constraints.logistics()!=null || daily!=null || !trip.restDays().isEmpty()) {
             try { constraints.validateWindow(trip.getStartDate(),trip.getEndDate()); }
             catch (IllegalArgumentException e) { throw new BadRequestException(e.getMessage()); }
         }
@@ -209,6 +211,8 @@ public class AiJobService {
         var allDays = dayPlanRepository.findByTripIdOrderByDayNumber(tripId);
         var selected = allDays.stream().filter(d -> request.dayIds().contains(d.getId())).toList();
         if (selected.size() != request.dayIds().size()) throw new NotFoundException("День маршрута не найден");
+        if (selected.stream().anyMatch(d -> trip.isRestDay(d.getDate())))
+            throw new ConflictException("День отдыха не перестраивается");
         if (selected.stream().anyMatch(d -> d.getDate().isBefore(today.toLocalDate())
                 || d.getDate().isBefore(trip.getStartDate()) || d.getDate().isAfter(trip.getEndDate())))
             throw new ConflictException("Нельзя перестраивать прошедшие дни или дни вне поездки");
@@ -226,7 +230,7 @@ public class AiJobService {
                 trip.getAdultsCount(), trip.getChildrenCount(), trip.getCurrency(), trip.getInterests(),
                 new RoutePreferences(pace, trip.getChildrenCount() > 0, trip.getMaxDailyWalkingKm(),
                         trip.getTransportPreference(), PacePolicy.of(pace, trip.getPaceSettings(), jsonMapper)),
-                true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false, TripLogistics.read(trip.getLogistics()),DailyPlanningSettings.read(trip.getDailyPlanning())),
+                true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false, TripLogistics.read(trip.getLogistics()),DailyPlanningSettings.read(trip.getDailyPlanning()),trip.restDays()),
                 new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()))
                 .withTravelerProfileUsage(request.useTravelerProfile())
                 .withPlannerProfile(plannerProfiles.current());

@@ -36,7 +36,7 @@ public record TripResponse(
         @Schema(description = "Версия для оптимистичной блокировки") Long version,
         java.time.LocalTime arrivalTime,
         java.time.LocalTime departureTime,
-        int maxDailyWalkingKm
+        int maxDailyWalkingKm, List<LocalDate> restDays
 ) {
     public static TripResponse from(Trip trip) {
         return from(trip, null);
@@ -66,6 +66,6 @@ public record TripResponse(
                 myRole == null ? null : myRole.name(),
                 trip.getCreatedAt().toInstant(ZoneOffset.UTC),
                 trip.getUpdatedAt().toInstant(ZoneOffset.UTC),
-                trip.getVersion(), trip.getArrivalTime(), trip.getDepartureTime(), trip.getMaxDailyWalkingKm());
+                trip.getVersion(), trip.getArrivalTime(), trip.getDepartureTime(), trip.getMaxDailyWalkingKm(), trip.restDays());
     }
 }

@@ -229,6 +229,11 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
             || (request.adultsCount()!=null && request.adultsCount()!=trip.getAdultsCount())
             || (request.childrenCount()!=null && request.childrenCount()!=trip.getChildrenCount())
             || request.pace()!=null || request.paceSettings()!=null || request.transportPreference()!=null;
+    if (changesBookingContext && dayPlanRepository.hasFixedTimes(tripId))
+        throw new ConflictException("Сначала сними фиксацию времени посещений");
+    if (!trip.restDays().isEmpty() && ((request.startDate()!=null && !request.startDate().equals(trip.getStartDate()))
+            || (request.endDate()!=null && !request.endDate().equals(trip.getEndDate())) || request.city()!=null))
+        throw new ConflictException("Сначала очисти настройку дней отдыха");
     if (changesBookingContext && (trip.hasLogisticsBookings() || dayPlanRepository.hasPointBookings(tripId)))
         throw new ConflictException("Сначала пересмотри билеты и бронирования перед изменением параметров поездки");
 

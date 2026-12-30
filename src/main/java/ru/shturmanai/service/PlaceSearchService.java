@@ -131,8 +131,9 @@ public class PlaceSearchService {
     public PointResponse addPlaceToDay(Long userId, Long tripId, Long dayId, AddPlaceRequest request) {
         Trip trip = tripService.getOwnedEditable(userId, tripId);
         if (trip.getLogistics()!=null || trip.getDailyPlanning()!=null) throw new ru.shturmanai.exception.ConflictException("Добавление точки без расписания недоступно при настроенных дневных ограничениях");
-        dayPlanRepository.findByIdAndTripId(dayId, tripId)
+        var day=dayPlanRepository.findByIdAndTripId(dayId, tripId)
                 .orElseThrow(() -> new NotFoundException("День не найден"));
+        if (trip.isRestDay(day.getDate())) throw new ru.shturmanai.exception.ConflictException("Сначала сними отметку дня отдыха");
         if (request.name() == null || request.name().isBlank())
             throw new BadRequestException("Название места не должно быть пустым");
         if (request.externalId() != null && !request.externalId().isBlank()

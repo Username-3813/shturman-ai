@@ -233,6 +233,20 @@ class PlaceSearchServiceTest {
         }
 
         @Test
+        @DisplayName("день отдыха нельзя заполнить через поиск: без запроса к каталогу")
+        void restDayRejectsBeforeCatalogCall() {
+            day.setDate(java.time.LocalDate.of(2027, 5, 11));
+            trip.setRestDays(List.of(day.getDate()));
+            when(tripService.getOwnedEditable(7L, 1L)).thenReturn(trip);
+            when(dayPlanRepository.findByIdAndTripId(10L, 1L)).thenReturn(Optional.of(day));
+
+            assertThatThrownBy(() -> service.addPlaceToDay(7L, 1L, 10L, request(List.of())))
+                    .isInstanceOf(ru.shturmanai.exception.ConflictException.class);
+            verify(catalogClient, never()).byId(anyString());
+            verify(tripService, never()).lockOwnedEditable(7L, 1L);
+        }
+
+        @Test
         @DisplayName("пустое имя → BadRequestException")
         void blankName() {
             when(tripService.getOwnedEditable(7L, 1L)).thenReturn(trip);

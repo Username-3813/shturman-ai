@@ -60,6 +60,7 @@ public class CatalogPointService {
     }
 
     static void checkReplaceable(RoutePoint point) {
+        if (point.isFixedTime()) throw new ConflictException("Сначала сними фиксацию времени");
         if (point.hasBooking()) throw new ConflictException("Сначала сними защиту билета или брони");
         if (point.isRequiredPlace() || point.isVisited() || point.isPinned() || point.isManualTransport()
                 || point.getTransportCost() != null)

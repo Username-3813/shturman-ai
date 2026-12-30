@@ -1316,8 +1316,8 @@ class GenerationQueueIntegrationTest {
                 """,third,clock,clock.plusSeconds(15),clock.plusSeconds(45));
         jdbc.update("""
                 INSERT INTO provider_usage(id,provider,operation,user_id,status,bound_kopecks,accounted_kopecks,tariff_reference,created_at,updated_at)
-                VALUES(?,'DGIS','DGIS_PLACES',?,'PENDING_RECONCILIATION',100,100,'PRIVATE_TARIFF',NOW(),NOW())
-                """,UUID.randomUUID(),owner);
+                VALUES(?,'DGIS','DGIS_PLACES',?,'PENDING_RECONCILIATION',100,100,'PRIVATE_TARIFF',?,?)
+                """,UUID.randomUUID(),owner,clock.atOffset(ZoneOffset.UTC),clock.atOffset(ZoneOffset.UTC));
         var overview=app.getBean(ru.shturmanai.service.OpsOverviewService.class).overview(1);
         assertEquals(1L,overview.accounts().total());assertEquals(3L,overview.trips().total());
         assertEquals(1L,overview.queue().pending());assertEquals(1L,overview.queue().running());
@@ -1327,6 +1327,7 @@ class GenerationQueueIntegrationTest {
         assertEquals(Double.valueOf(30),overview.jobs().meanExecutionSeconds());
         assertEquals(Double.valueOf(15),overview.jobs().meanWaitSeconds());
         assertEquals(1L,overview.unresolvedProviderCalls());
+        assertEquals(1,overview.providerUsage().size());
         assertEquals(0,new java.math.BigDecimal("100").compareTo(overview.providerUsage().getFirst().accountedKopecks()));
         String json=app.getBean(tools.jackson.databind.json.JsonMapper.class).writeValueAsString(overview);
         assertFalse(json.contains("PRIVATE_PROMPT"));assertFalse(json.contains("PRIVATE_TARIFF"));
@@ -1660,6 +1661,108 @@ class GenerationQueueIntegrationTest {
             assertEquals(1,optimizationPoints(trip));
             assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM audit_events WHERE event_type='BUDGET_OPTIMIZATION_APPLIED' AND entity_id=? AND metadata LIKE ?",Integer.class,String.valueOf(trip),"%"+preview.previewId()+"%"));
         } finally { executor.shutdownNow(); }
+    }
+
+    private ru.shturmanai.service.ManualScheduleService manualSchedule() {
+        return app.getBean(ru.shturmanai.service.ManualScheduleService.class);
+    }
+
+    @Test
+    void manualScheduleMovesAtomicallyAndFixedTimeProtectsFullRegeneration() {
+        long owner=user(), trip=trip(owner);
+        applyCatalogJob(owner,enqueue(owner,trip,key()),List.of(planningPlace("manual-a"),planningPlace("manual-b")));
+        long day=dayIds(trip).getFirst(), id=pointsOfDay(day).getFirst(), version=routeVersion(trip);
+        var slot=new ru.shturmanai.service.ManualScheduleService.Slot(id,LocalTime.NOON,LocalTime.of(13,0),null);
+        var service=manualSchedule();
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.schedule(owner,trip,day,
+                new ru.shturmanai.service.ManualScheduleService.Update(version,List.of(slot),false)));
+        assertEquals(version,routeVersion(trip));
+        var result=service.schedule(owner,trip,day,new ru.shturmanai.service.ManualScheduleService.Update(version,List.of(slot),true));
+        assertEquals(routeVersion(trip),result.routeVersion());
+        assertEquals(LocalTime.NOON,result.points().getFirst().startTime());
+        assertTrue(result.points().getFirst().fixedTime());
+        assertFalse(result.points().getFirst().openingHoursChecked());
+        assertFalse(result.points().getFirst().pinned());
+        assertTrue(result.warnings().contains("OPENING_HOURS_UNVERIFIED: "+id));
+        assertThrows(RouteChangedException.class,()->service.schedule(owner,trip,day,
+                new ru.shturmanai.service.ManualScheduleService.Update(version,List.of(slot),true)));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->itinerary.startGeneration(owner,trip,
+                new GenerateItineraryRequest(true,routeVersion(trip),null),key()));
+        assertEquals(id,pointsOfDay(day).getFirst());
+        var released=service.schedule(owner,trip,day,new ru.shturmanai.service.ManualScheduleService.Update(routeVersion(trip),
+                List.of(new ru.shturmanai.service.ManualScheduleService.Slot(id,null,null,false)),false));
+        assertFalse(released.points().getFirst().fixedTime());
+        assertEquals(LocalTime.NOON,released.points().getFirst().startTime());
+    }
+
+    @Test
+    void changingPreviousVisitCannotMoveBookedTransportAndConflictRollsBackBatch() {
+        long owner=user(),trip=trip(owner); var ids=optimizationRoute(trip);
+        long day=dayIds(trip).getFirst();
+        jdbc.update("UPDATE route_points SET transport_mode='METRO',transport_minutes=20 WHERE id=?",ids[1]);
+        var service=manualSchedule();
+        var changed=new ru.shturmanai.service.ManualScheduleService.Slot(ids[0],LocalTime.of(10,30),LocalTime.of(11,45),true);
+        long before=routeVersion(trip);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.schedule(owner,trip,day,
+                new ru.shturmanai.service.ManualScheduleService.Update(before,List.of(changed),true)));
+        assertEquals(before,routeVersion(trip));
+        assertEquals(LocalTime.of(11,0),jdbc.queryForObject("SELECT end_time FROM route_points WHERE id=?",java.sql.Time.class,ids[0]).toLocalTime());
+        bookings().savePoint(owner,trip,ids[1],ru.shturmanai.entity.BudgetArticleKind.TRANSPORT,
+                new ru.shturmanai.service.BookingService.Update(routeVersion(trip),booking(true),false));
+        long booked=routeVersion(trip);
+        var otherwiseValid=new ru.shturmanai.service.ManualScheduleService.Slot(ids[0],LocalTime.of(10,0),LocalTime.of(10,45),true);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.schedule(owner,trip,day,
+                new ru.shturmanai.service.ManualScheduleService.Update(booked,List.of(otherwiseValid),true)));
+        assertEquals(booked,routeVersion(trip));
+        assertFalse(jdbc.queryForObject("SELECT fixed_time FROM route_points WHERE id=?",Boolean.class,ids[0]));
+    }
+
+    @Test
+    void restDaysAreOwnerOnlyAndSurviveGenerationWithoutAddingVisits() {
+        long owner=user(),member=user(),trip=trip(owner);
+        joinTrip(owner,trip,member);
+        var first=jdbc.queryForObject("SELECT start_date FROM trips WHERE id=?",LocalDate.class,trip);
+        var service=manualSchedule();
+        var update=new ru.shturmanai.service.ManualScheduleService.RestUpdate(routeVersion(trip),List.of(first),false);
+        assertThrows(ru.shturmanai.exception.ForbiddenException.class,()->service.rest(member,trip,update));
+        var saved=service.rest(owner,trip,update);
+        assertEquals(List.of(first),saved.dates());
+        assertTrue(dayIds(trip).isEmpty());
+        applyCatalogJob(owner,enqueue(owner,trip,key()),List.of(planningPlace("rest-museum")));
+        var plan=app.getBean(ru.shturmanai.service.DayService.class).list(member,trip);
+        assertTrue(plan.getFirst().restDay());
+        assertEquals("День отдыха",plan.getFirst().title());
+        assertTrue(plan.getFirst().points().isEmpty());
+        assertFalse(plan.getLast().restDay());
+        assertEquals(1,plan.getLast().points().size());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->itinerary.startPartialRebuild(owner,trip,
+                new ru.shturmanai.dto.request.PartialRebuildRequest(routeVersion(trip),List.of(plan.getFirst().id())),key()));
+    }
+
+    @Test
+    void convertingExistingDayRequiresConsentAndProtectsFixedVisit() {
+        long owner=user(),trip=trip(owner);
+        applyCatalogJob(owner,enqueue(owner,trip,key()),List.of(planningPlace("rest-a"),planningPlace("rest-b")));
+        var day=dayIds(trip).getFirst();var id=pointsOfDay(day).getFirst();
+        var first=jdbc.queryForObject("SELECT date FROM day_plans WHERE id=?",LocalDate.class,day);
+        var service=manualSchedule();
+        long ver=routeVersion(trip);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.rest(owner,trip,
+                new ru.shturmanai.service.ManualScheduleService.RestUpdate(ver,List.of(first),false)));
+        service.schedule(owner,trip,day,new ru.shturmanai.service.ManualScheduleService.Update(ver,
+                List.of(new ru.shturmanai.service.ManualScheduleService.Slot(id,null,null,true)),false));
+        long fixed=routeVersion(trip);
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.rest(owner,trip,
+                new ru.shturmanai.service.ManualScheduleService.RestUpdate(fixed,List.of(first),true)));
+        assertEquals(fixed,routeVersion(trip));
+        assertEquals(List.of(id),pointsOfDay(day));
+        service.schedule(owner,trip,day,new ru.shturmanai.service.ManualScheduleService.Update(fixed,
+                List.of(new ru.shturmanai.service.ManualScheduleService.Slot(id,null,null,false)),false));
+        service.rest(owner,trip,new ru.shturmanai.service.ManualScheduleService.RestUpdate(routeVersion(trip),List.of(first),true));
+        assertTrue(pointsOfDay(day).isEmpty());assertEquals(day,dayIds(trip).getFirst());
+        service.rest(owner,trip,new ru.shturmanai.service.ManualScheduleService.RestUpdate(routeVersion(trip),List.of(),false));
+        assertFalse(app.getBean(ru.shturmanai.service.DayService.class).get(owner,trip,day).restDay());
+        assertTrue(pointsOfDay(day).isEmpty());
     }
 
     private ru.shturmanai.service.BookingService bookings() {

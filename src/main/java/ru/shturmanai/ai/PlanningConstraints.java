@@ -7,7 +7,7 @@ import java.util.List;
 
 /** Снимок ограничений для конкретной задачи. Все часы локальные для города поездки. */
 public record PlanningConstraints(LocalTime arrivalTime, LocalTime departureTime,
-                                  List<String> requiredIds, boolean allowRevisit, TripLogistics logistics, DailyPlanningSettings dailyPlanning) {
+                                  List<String> requiredIds, boolean allowRevisit, TripLogistics logistics, DailyPlanningSettings dailyPlanning, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) List<LocalDate> restDays) {
     public static final PlanningConstraints DEFAULT = new PlanningConstraints(null, null, List.of(), false);
 
     public PlanningConstraints(LocalTime arrivalTime, LocalTime departureTime, List<String> requiredIds, boolean allowRevisit) {
@@ -18,10 +18,21 @@ public record PlanningConstraints(LocalTime arrivalTime, LocalTime departureTime
         this(arrivalTime,departureTime,requiredIds,allowRevisit,logistics,null);
     }
 
+    public PlanningConstraints(LocalTime arrivalTime,LocalTime departureTime,List<String> requiredIds,boolean allowRevisit,TripLogistics logistics,DailyPlanningSettings dailyPlanning) {
+        this(arrivalTime,departureTime,requiredIds,allowRevisit,logistics,dailyPlanning,List.of());
+    }
+
     public PlanningConstraints {
+        restDays = RestDays.normalize(restDays);
         requiredIds = requiredIds == null ? List.of() : List.copyOf(requiredIds);
         if (logistics != null) logistics = logistics.withoutLabels();
         if(dailyPlanning!=null) dailyPlanning=dailyPlanning.snapshot();
+    }
+
+    public boolean isRestDay(LocalDate date) { return date != null && restDays.contains(date); }
+
+    public long activeDays(LocalDate first, LocalDate last) {
+        return first.datesUntil(last.plusDays(1)).filter(d -> !isRestDay(d)).count();
     }
 
     public int start(LocalDate day, LocalDate firstDay) {
@@ -39,6 +50,7 @@ public record PlanningConstraints(LocalTime arrivalTime, LocalTime departureTime
     }
 
     public void validateWindow(LocalDate first, LocalDate last) {
+        RestDays.validate(restDays,first,last);
         if (logistics != null) {
             logistics.validateDates(first,last);
             if ((logistics.arrival() != null && arrivalTime == null) || (logistics.departure() != null && departureTime == null))

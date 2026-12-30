@@ -83,7 +83,7 @@ public class DailyPlanningService {
                 new RoutePreferences(pace,trip.getChildrenCount()>0,trip.getMaxDailyWalkingKm(),trip.getTransportPreference(),
                         PacePolicy.of(pace,trip.getPaceSettings(),JSON)),true,null,
                 new PlanningConstraints(trip.getArrivalTime(),trip.getDepartureTime(),List.of(),false,
-                        TripLogistics.read(trip.getLogistics()),DailyPlanningSettings.read(trip.getDailyPlanning())))
+                        TripLogistics.read(trip.getLogistics()),DailyPlanningSettings.read(trip.getDailyPlanning()),trip.restDays()))
                 .withPlannerProfile(profile);
     }
     /** Не сдвигать уже сохранённые интервалы питания и отдыха при точечной замене. */

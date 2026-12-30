@@ -28,7 +28,7 @@ public final class PartialRoutePlanner {
 
     /** Ручные/подтверждённые места, времена и цены не изменяем автоматически. */
     public static boolean protectedVisit(RoutePoint p) {
-        return p.hasBooking() || p.isRequiredPlace() || p.isVisited() || p.isPinned() || p.isManualTransport()
+        return p.isFixedTime() || p.hasBooking() || p.isRequiredPlace() || p.isVisited() || p.isPinned() || p.isManualTransport()
                 || (p.getSource() != PointSource.AI && p.getSource() != PointSource.SERVER)
                 || p.getCostEstimate() != null || p.getCostSource() == CostSource.MANUAL
                 || p.getTransportCost() != null || p.getTransportCostSource() == CostSource.MANUAL
@@ -79,7 +79,7 @@ public final class PartialRoutePlanner {
                                List<CatalogPlace> candidates, Set<String> used, LocalDateTime now,
                                Set<Long> targets, Map<Long,String> exact) {
         List<Visit> visits = new ArrayList<>(ordered.stream().map(Visit::of).toList());
-        if (!canAttempt(ordered, date, now) || ordered.size() > ServerRulesRouteBuilder.policy(request).maxPointsPerDay())
+        if (request.constraints().isRestDay(date) || !canAttempt(ordered, date, now) || ordered.size() > ServerRulesRouteBuilder.policy(request).maxPointsPerDay())
             return visits;
         // Не трогаем некорректный день: он требует ручного исправления перед перестроением.
         if (!valid(request, date, visits) || (request.constraints().dailyPlanning()!=null && !agenda(request,date,visits).feasible())) return visits;

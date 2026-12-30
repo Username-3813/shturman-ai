@@ -122,6 +122,7 @@ public class RoutePointService {
                 .orElseThrow(() -> new NotFoundException("Точка не найдена"));
         dayPlanRepository.findByIdAndTripId(point.getDayPlanId(), tripId)
                 .orElseThrow(() -> new NotFoundException("Точка не найдена"));
+        if (point.isFixedTime()) throw new ru.shturmanai.exception.ConflictException("Сначала сними фиксацию времени");
         if (point.hasBooking()) throw new ru.shturmanai.exception.ConflictException("Точка или переезд защищены билетом или бронью");
         if (point.isVisited()) throw new BadRequestException("Посещённую точку нельзя изменить");
         if (point.getOrderIndex() <= 1 && point.getTransportMode() == null) {

@@ -36,7 +36,7 @@ public class DayService {
 
     @Transactional(readOnly = true)
     public List<DayResponse> list(Long userId, Long tripId) {
-        tripService.getOwned(userId, tripId);
+        var trip=tripService.getOwned(userId, tripId);
         List<DayPlan> days = dayPlanRepository.findByTripIdOrderByDayNumber(tripId);
         if (days.isEmpty()) return List.of();
         List<Long> dayIds = days.stream().map(DayPlan::getId).toList();
@@ -48,17 +48,17 @@ public class DayService {
         return days.stream()
                 .map(day -> DayResponse.from(day,
                         pointsByDay.getOrDefault(day.getId(), List.of()),
-                        weatherByDate.get(day.getDate())))
+                        weatherByDate.get(day.getDate()),trip.isRestDay(day.getDate())))
                 .toList();
     }
 
     @Transactional(readOnly = true)
     public DayResponse get(Long userId, Long tripId, Long dayId) {
-        tripService.getOwned(userId, tripId);
+        var trip=tripService.getOwned(userId, tripId);
         DayPlan day = dayPlanRepository.findByIdAndTripId(dayId, tripId)
                 .orElseThrow(() -> new NotFoundException("День не найден"));
         DayWeather weather = dayWeatherRepository.findByTripIdOrderByDate(tripId).stream()
                 .filter(w -> w.getDate().equals(day.getDate())).findFirst().orElse(null);
-        return DayResponse.from(day, routePointRepository.findByDayPlanIdOrderByOrderIndex(dayId), weather);
+        return DayResponse.from(day, routePointRepository.findByDayPlanIdOrderByOrderIndex(dayId), weather,trip.isRestDay(day.getDate()));
     }
 }

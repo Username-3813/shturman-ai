@@ -37,7 +37,7 @@ public record PointResponse(
         @Schema(description = "Интервал посещения сверялся с расписанием 2ГИС в момент планирования") boolean openingHoursChecked,
         boolean pinned,
         boolean manualTransport,
-        String exposure, PriceResponse visitPrice, boolean visitBooked, boolean transportBooked
+        String exposure, PriceResponse visitPrice, boolean visitBooked, boolean transportBooked, boolean fixedTime
 ) {
     public record PriceResponse(String quality,String unit,BigDecimal childRate,String source,
                                 String reference,java.time.LocalDate checkedOn,String currency,java.util.List<ru.shturmanai.entity.AgeRate> ageRates) {
@@ -70,7 +70,7 @@ public record PointResponse(
                 point.getUpdatedAt().toInstant(ZoneOffset.UTC),
                 point.getVersion(), point.getDgisId(),
                 point.getCatalogVerifiedAt() == null ? null : point.getCatalogVerifiedAt().toInstant(ZoneOffset.UTC),
-                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(), point.isPinned(), point.isManualTransport(), point.getExposure().name(), PriceResponse.from(point.getVisitPrice(),point.getCostSource(),point.getCurrency()), point.hasVisitBooking(), point.hasTransportBooking());
+                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(), point.isPinned(), point.isManualTransport(), point.getExposure().name(), PriceResponse.from(point.getVisitPrice(),point.getCostSource(),point.getCurrency()), point.hasVisitBooking(), point.hasTransportBooking(), point.isFixedTime());
     }
 
     @Schema(description = "Переезд от предыдущей точки маршрута")

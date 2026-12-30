@@ -124,8 +124,8 @@ public class ItineraryApplyService {
             return;
         }
         if (!request.startDate().equals(trip.getStartDate()) || !request.endDate().equals(trip.getEndDate())
-                || !request.city().equals(trip.getCity())) {
-            fail(job, trip, "Даты или город поездки изменились во время генерации, маршрут не сохранен"); return;
+                || !request.city().equals(trip.getCity()) || !request.constraints().restDays().equals(trip.restDays())) {
+            fail(job, trip, "Даты, город или дни отдыха изменились во время генерации, маршрут не сохранен"); return;
         }
         if (!request.regenerate() && dayPlanRepository.existsByTripId(trip.getId())) {
             fail(job, trip, "Маршрут был изменен во время генерации, результат не сохранен"); return;
@@ -136,6 +136,8 @@ public class ItineraryApplyService {
         // Дополнительная проверка перед удалением текущего маршрута.
         Set<String> seen = new HashSet<>();
         for (var day : route.days()) {
+            if(request.constraints().isRestDay(day.date()) && !day.points().isEmpty())
+                throw new AiResponseException("INVALID_CATALOG_ROUTE: посещения в день отдыха");
             for (var point : day.points()) {
                 if (point.dgisId() == null || !prepared.candidates().containsKey(point.dgisId())
                         || !seen.add(point.dgisId()) || prepared.verifiedAt() == null)
@@ -146,7 +148,7 @@ public class ItineraryApplyService {
         if (!seen.containsAll(request.constraints().requiredIds()))
             throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED");
         var oldPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(trip.getId());
-        if (oldPoints.stream().anyMatch(p -> p.hasBooking() || p.isVisited() || p.isPinned() || p.isManualTransport()
+        if (oldPoints.stream().anyMatch(p -> p.isFixedTime() || p.hasBooking() || p.isVisited() || p.isPinned() || p.isManualTransport()
                 || p.getSource() == PointSource.USER || p.getSource() == PointSource.EXTERNAL)
                 || oldPoints.stream().anyMatch(p -> p.isRequiredPlace() && !seen.contains(p.getDgisId())))
             throw new RouteChangedException("ROUTE_CHANGED: посещённые или обязательные точки должны сохраниться");
@@ -215,6 +217,7 @@ public class ItineraryApplyService {
                 point.setRequiredPlace(request.constraints().requiredIds().contains(catalog.externalId()));
                 point.setOpeningHoursChecked(
                         ru.shturmanai.integration.catalog.CatalogOpeningHours.known(catalog.openingHours(), validDay.date()));
+                point.setOpeningWindows(ru.shturmanai.ai.OpeningWindowSnapshot.capture(catalog.openingHours(),validDay.date()));
                 RoutePoint old = protectedPoints.get(catalog.externalId());
                 if (old != null && old.getCostSource() == ru.shturmanai.entity.CostSource.MANUAL) {
                     point.setCostEstimate(old.getCostEstimate());
@@ -288,7 +291,7 @@ public class ItineraryApplyService {
                 || request.partial().dayIds().isEmpty() || request.partial().dayIds().size() > 14
                 || !java.util.Objects.equals(request.tripId(), tripId)
                 || !request.startDate().equals(trip.getStartDate()) || !request.endDate().equals(trip.getEndDate())
-                || !request.city().equals(trip.getCity()))
+                || !request.city().equals(trip.getCity()) || !request.constraints().restDays().equals(trip.restDays()))
             throw new AiResponseException("INVALID_PARTIAL_SCOPE");
 
         var days = dayPlanRepository.findByTripIdOrderByDayNumber(tripId).stream()
@@ -362,6 +365,7 @@ public class ItineraryApplyService {
                     point.setCostEstimate(null);
                     point.setCostSource(ru.shturmanai.entity.CostSource.ESTIMATE);
                     point.setOpeningHoursChecked(ru.shturmanai.integration.catalog.CatalogOpeningHours.known(place.openingHours(), day.getDate()));
+                    point.setOpeningWindows(ru.shturmanai.ai.OpeningWindowSnapshot.capture(place.openingHours(),day.getDate()));
                     if (!point.isOpeningHoursChecked())
                         warnings.add("OPENING_HOURS_UNKNOWN: " + day.getDate() + ", " + place.externalId());
                     changedDay++;
