@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Trip preparation and clarification — prompt contract v46",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "fields",
+    "queries",
+    "needsClarification"
+  ],
+  "properties": {
+    "fields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "city": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "startDate": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endDate": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 9999999999.99,
+              "multipleOf": 0.01
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "adultsCount": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "childrenCount": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 19
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interests": {
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 20,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 50
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pace": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "SLOW",
+                "MODERATE",
+                "INTENSE"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transportPreference": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "WALK",
+                "PUBLIC_TRANSPORT",
+                "TAXI",
+                "CARSHARING",
+                "COMBINED"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxDailyWalkingKm": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "queries": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "text",
+          "category",
+          "interests"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "CATEGORY",
+              "NAME"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "museum",
+              "architecture",
+              "park",
+              "nature",
+              "culture",
+              "family",
+              "food",
+              "event",
+              "shopping",
+              "active",
+              "walk",
+              "science",
+              "attraction"
+            ]
+          },
+          "interests": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50
+            }
+          }
+        }
+      }
+    },
+    "needsClarification": {
+      "type": "boolean"
+    }
+  }
+}

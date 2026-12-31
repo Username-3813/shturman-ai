@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Chat proposal — strict prompt target, not a write authorization",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "reply",
+    "changes",
+    "expense"
+  ],
+  "properties": {
+    "reply": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 4000
+    },
+    "changes": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 140,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pointId"
+        ],
+        "properties": {
+          "pointId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "null"
+          },
+          "type": {
+            "type": "null"
+          },
+          "address": {
+            "type": "null"
+          },
+          "costEstimate": {
+            "type": "null"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transportMode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "WALK",
+                  "METRO",
+                  "BUS",
+                  "TROLLEY",
+                  "TRAM",
+                  "TAXI",
+                  "CAR",
+                  "TRAIN",
+                  "BIKE",
+                  "OTHER"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transportMinutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 480
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transportCost": {
+            "type": "null"
+          },
+          "transportNote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "removeTransport": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "expense": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "amount",
+            "category"
+          ],
+          "properties": {
+            "amount": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 9999999999.99,
+              "multipleOf": 0.01
+            },
+            "category": {
+              "type": "string",
+              "enum": [
+                "FOOD",
+                "TICKETS",
+                "TRANSPORT",
+                "ENTERTAINMENT",
+                "OTHER"
+              ]
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

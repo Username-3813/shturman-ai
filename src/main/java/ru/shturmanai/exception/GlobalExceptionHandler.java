@@ -77,6 +77,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ConflictException.class)
     public ResponseEntity<ErrorResponse> handleConflict(ConflictException ex, HttpServletRequest request) {
+        if(ex.getMessage()!=null && ex.getMessage().startsWith("GENERATION_IN_PROGRESS:"))
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(codedError(HttpStatus.CONFLICT,"GENERATION_IN_PROGRESS",ex.getMessage(),request));
         return build(HttpStatus.CONFLICT, ex.getMessage(), request, List.of());
     }
 
@@ -136,7 +139,7 @@ public class GlobalExceptionHandler {
                                                      HttpServletRequest request) {
         long retryAfter = Math.max(1, (ex.getResetAtUtc().toEpochMilli()
                 - System.currentTimeMillis() + 999) / 1000);
-        ErrorResponse body = build(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage(), request, List.of()).getBody();
+        ErrorResponse body = codedError(HttpStatus.TOO_MANY_REQUESTS,"RATE_LIMITED",ex.getMessage(),request);
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header("Retry-After", String.valueOf(retryAfter))
                 .body(body);
@@ -145,7 +148,8 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ru.shturmanai.exception.RouteChangedException.class)
     public ResponseEntity<ErrorResponse> handleRouteChanged(ru.shturmanai.exception.RouteChangedException ex,
                                                             HttpServletRequest request) {
-        return build(HttpStatus.CONFLICT, ex.getMessage(), request, List.of());
+        String code=ex.getMessage()!=null&&ex.getMessage().startsWith("WEATHER_PREVIEW_EXPIRED:")?"WEATHER_PREVIEW_EXPIRED":"ROUTE_CHANGED";
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(codedError(HttpStatus.CONFLICT,code,ex.getMessage(),request));
     }
 
     @ExceptionHandler(TooManyRequestsException.class)

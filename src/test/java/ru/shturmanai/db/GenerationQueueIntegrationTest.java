@@ -2367,6 +2367,16 @@ class GenerationQueueIntegrationTest {
     }
 
     @Test
+    void apiAndDatabaseContractSnapshotV49() throws Exception {
+        try(var client=HttpClient.newHttpClient()){
+            String base="http://127.0.0.1:"+app.getEnvironment().getRequiredProperty("local.server.port");
+            var response=client.send(HttpRequest.newBuilder(URI.create(base+"/v3/api-docs")).GET().build(),HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,response.statusCode());
+            ContractSnapshotV49.exportOrVerify(response.body(),jdbc);
+        }
+    }
+
+    @Test
     void pendingTimeoutRefundsOnceAndRunningTimeoutCannotBeClaimedAgain() {
         long owner = user(), trip = trip(owner);
         var pending = enqueue(owner, trip, key());

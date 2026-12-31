@@ -28,24 +28,24 @@ public class RestSecurityErrorHandler implements AuthenticationEntryPoint, Acces
     @Override
     public void commence(HttpServletRequest request, HttpServletResponse response,
                          AuthenticationException ex) throws IOException {
-        write(request, response, HttpStatus.UNAUTHORIZED, "Требуется авторизация");
+        write(request, response, HttpStatus.UNAUTHORIZED, "Требуется авторизация","AUTH_REQUIRED");
     }
 
     @Override
     public void handle(HttpServletRequest request, HttpServletResponse response,
                        AccessDeniedException ex) throws IOException {
         if (ex instanceof org.springframework.security.web.csrf.CsrfException) {
-            write(request, response, HttpStatus.FORBIDDEN, "Проверка CSRF не пройдена. Обнови страницу и повтори вход");
+            write(request, response, HttpStatus.FORBIDDEN, "Проверка CSRF не пройдена. Обнови страницу и повтори вход","CSRF_FAILED");
             return;
         }
-        write(request, response, HttpStatus.FORBIDDEN, "Недостаточно прав для выполнения действия");
+        write(request, response, HttpStatus.FORBIDDEN, "Недостаточно прав для выполнения действия","FORBIDDEN");
     }
 
     private void write(HttpServletRequest request, HttpServletResponse response,
-                       HttpStatus status, String message) throws IOException {
+                       HttpStatus status, String message,String code) throws IOException {
         ErrorResponse body = new ErrorResponse(
                 Instant.now(), status.value(), status.getReasonPhrase(),
-                message, request.getRequestURI(), List.of());
+                message, request.getRequestURI(), List.of(),code);
         response.setStatus(status.value());
         response.setCharacterEncoding("UTF-8");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);

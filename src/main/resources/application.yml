@@ -36,11 +36,13 @@ spring:
 springdoc:
   api-docs:
     path: /v3/api-docs
+    version: OPENAPI_3_1
   swagger-ui:
     path: /swagger-ui.html
     operations-sorter: alpha
     tags-sorter: alpha
   packages-to-scan: ru.shturmanai.controller
+  use-fqn: true
 
 app:
   public-base-url: ${PUBLIC_BASE_URL}

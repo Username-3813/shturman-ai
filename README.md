@@ -652,3 +652,11 @@ API поиска принимает ID 2ГИС, версию маршрута и
 - Аренда задач и ограниченный безопасный повтор до первого расходного обращения; DEAD и защита устаревшего исполнителя.
 - Направленный интерфейс расчёта времени с лимитом ячеек; без активации живой матрицы.
 - Контракты, проверки и ограничения: [надёжность V48](docs/operations/reliability-v48.md).
+
+### V49: проверяемые контракты для frontend
+
+- [OpenAPI 3.1](docs/api/openapi-v49.json) и [контракт frontend](docs/api/frontend-contract-v49.md).
+- [Физическая модель PostgreSQL](docs/database/physical-schema-v42.md), [ER](docs/database/relationships-v42.md), [схемы AI](docs/ai-contracts/README.md).
+- [Состояния](docs/architecture/state-machines-v49.md), [права и хранение](docs/architecture/access-and-retention-v49.md).
+- [Передача frontend, сценарии и открытые ворота](docs/operations/frontend-handoff-v49.md).
+- Снимки API и БД проверяются в интеграционном тесте; целевые схемы AI не являются утверждением о строгой валидации всех ответов модели.
