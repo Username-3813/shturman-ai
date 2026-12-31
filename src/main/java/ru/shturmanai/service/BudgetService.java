@@ -133,6 +133,7 @@ public class BudgetService {
 
     private ExpenseResponse addExpenseInternal(Long user,Long tripId,ExpenseRequest request,Expense.ExpenseSource source,Long proposalId) {
         Trip trip=owner(user,tripId);requireRub(trip);
+        if(request.expectedRouteVersion()!=null) CatalogPointService.checkVersion(trip,request.expectedRouteVersion());
         if(request.category()==null) throw new BadRequestException("Укажи категорию расхода");
         Expense expense=new Expense();expense.setTripId(tripId);expense.setCategory(request.category());
         expense.setAmount(validateAmount(request.amount(),true));expense.setCurrency("RUB");
@@ -146,7 +147,9 @@ public class BudgetService {
     @Transactional
     public ExpenseResponse updateExpense(Long user,Long tripId,Long expenseId,ExpenseRequest request) {
         Trip trip=owner(user,tripId);requireRub(trip);
+        if(request.expectedRouteVersion()!=null) CatalogPointService.checkVersion(trip,request.expectedRouteVersion());
         Expense expense=expenses.findByIdAndTripId(expenseId,tripId).orElseThrow(()->new NotFoundException("Расход не найден"));
+        checkExpenseVersion(expense,request.expectedUpdatedAt());
         if(!"RUB".equals(expense.getCurrency())) throw new BadRequestException("Расход в другой валюте: удали и введи заново после перевода суммы");
         if(request.category()!=null) expense.setCategory(request.category());
         if(request.amount()!=null) expense.setAmount(validateAmount(request.amount(),true));
@@ -159,11 +162,22 @@ public class BudgetService {
     }
     @Transactional
     public void deleteExpense(Long user,Long tripId,Long expenseId) {
-        owner(user,tripId);
+        deleteExpense(user,tripId,expenseId,null,null);
+    }
+    @Transactional
+    public void deleteExpense(Long user,Long tripId,Long expenseId,Long expectedVersion,Instant expectedUpdatedAt) {
+        Trip trip=owner(user,tripId);
+        if(expectedVersion!=null) CatalogPointService.checkVersion(trip,expectedVersion);
         Expense expense=expenses.findByIdAndTripId(expenseId,tripId).orElseThrow(()->new NotFoundException("Расход не найден"));
+        checkExpenseVersion(expense,expectedUpdatedAt);
         expenses.delete(expense);expenses.flush();
         audit.record(user,AuditEvent.ActorType.USER,"EXPENSE_DELETED","TRIP",tripId,Map.of("expenseId",expenseId));
         calculator.recalculate(tripId,false);
+    }
+
+    private static void checkExpenseVersion(Expense expense,Instant expected) {
+        if(expected!=null && !expected.equals(expense.getUpdatedAt().toInstant(ZoneOffset.UTC)))
+            throw new ConflictException("Расход изменился. Обнови список и подтверди действие");
     }
 
     private void link(Trip trip,Expense expense,ExpenseRequest request) {
@@ -239,9 +253,14 @@ public class BudgetService {
     }
 
     public record ExpenseRequest(BudgetCategory category,BigDecimal amount,Long dayPlanId,String note,
-                                 Long routePointId,BudgetArticleKind articleKind,Boolean settlesArticle,Boolean clearLink) {
+                                 Long routePointId,BudgetArticleKind articleKind,Boolean settlesArticle,Boolean clearLink,
+                                 Long expectedRouteVersion,Instant expectedUpdatedAt) {
+        public ExpenseRequest(BudgetCategory category,BigDecimal amount,Long dayPlanId,String note,
+                              Long routePointId,BudgetArticleKind articleKind,Boolean settlesArticle,Boolean clearLink) {
+            this(category,amount,dayPlanId,note,routePointId,articleKind,settlesArticle,clearLink,null,null);
+        }
         public ExpenseRequest(BudgetCategory category,BigDecimal amount,Long dayPlanId,String note) {
-            this(category,amount,dayPlanId,note,null,null,null,null);
+            this(category,amount,dayPlanId,note,null,null,null,null,null,null);
         }
     }
     public void assertOwner(Long user,Long tripId) {access.editable(user,tripId);}

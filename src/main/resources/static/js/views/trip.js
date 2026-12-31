@@ -14,6 +14,7 @@ import {exportPdf, exportIcs} from './export.js';
 import {openShareModal} from './share.js';
 import {createTripMap} from './trip-map.js';
 import {openPlaceSearch} from './places.js';
+import {openRestModal} from './trip-manual.js';
 
 const EDITABLE = ['DRAFT', 'PLANNING', 'READY', 'ACTIVE'];
 
@@ -72,7 +73,8 @@ function renderHead(ctx) {
         primary.push(actionButton('finish', 'fa-solid fa-flag-checkered', 'Завершить', CLS.primary));
     }
     if (ctx.editable) {
-        primary.push(actionButton('places', 'fa-solid fa-magnifying-glass-location', 'Места 2ГИС', CLS.ghost));
+        if(ctx.itinerary.days.some(d=>!d.restDay))primary.push(actionButton('places', 'fa-solid fa-magnifying-glass-location', 'Места 2ГИС', CLS.ghost));
+        primary.push(actionButton('rest-days','fa-solid fa-calendar','Дни отдыха',CLS.ghost));
         if (ctx.openingHours?.points?.length && !ctx.hoursBusy && ctx.generation?.canStart)
             primary.push(actionButton('opening-hours', 'fa-regular fa-clock', 'Проверить часы работы', CLS.ghost));
     }
@@ -369,6 +371,9 @@ export async function render(container, params) {
                     break;
                 case 'places':
                     openPlaceSearch(ctx);
+                    break;
+                case 'rest-days':
+                    openRestModal(ctx);
                     break;
                 case 'opening-hours':
                     openHoursModal(ctx);

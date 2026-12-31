@@ -2,7 +2,9 @@ import {
     CLS, POINT_TYPES, TRANSPORT_MODES, clearFieldErrors, esc, formatDate, formatMoney, modal, setBusy,
     showFieldErrors, showFormError, toast
 } from '../ui.js';
-import {ApiError, get, patch} from '../api.js';
+import {get} from '../api.js';
+import {dayActions,pointActions,bindManualEditing} from './trip-manual.js';
+import {editingAvailable,saveManual} from './places.js';
 
 const MAX_TRANSPORT_MINUTES = 480;
 
@@ -107,7 +109,7 @@ function transportEditorModal(ctx, pointId) {
                 <div>
                     <label class="${CLS.label}">Время в пути, мин (1–480)</label>
                     <input name="minutes" type="number" min="1" max="${MAX_TRANSPORT_MINUTES}" step="1"
-                        class="${CLS.input}" value="${hasLeg && leg.minutes ? esc(leg.minutes) : '15'}">
+                        class="${CLS.input}" value="${hasLeg && leg.minutes ? esc(leg.minutes) : ''}">
                     <p class="mt-1 text-sm text-rose-600" data-error-for="minutes"></p>
                 </div>
                 <div>
@@ -132,73 +134,27 @@ function transportEditorModal(ctx, pointId) {
     const legFields = form.querySelectorAll('[data-leg-fields]');
     const syncFields = () => {
         const off = modeSelect.value === '';
-        legFields.forEach((el) => el.classList.toggle('hidden', off));
+        legFields.forEach(el=>{el.classList.toggle('hidden',off);el.querySelectorAll('input').forEach(input=>input.disabled=off);});
     };
     modeSelect.addEventListener('change', syncFields);
     syncFields();
 
-    form.addEventListener('submit', async (event) => {
+    const version=ctx.trip.version;
+    form.addEventListener('submit',async event=>{
         event.preventDefault();
-        clearFieldErrors(form);
-        const button = form.querySelector('button[type="submit"]');
-        const mode = modeSelect.value || null;
-        if (!mode) {
-            setBusy(button, true, 'Сохраняем...');
-            try {
-                await patch(`/api/v1/trips/${ctx.id}/points/${pointId}/transport`, {mode: null});
-                m.close();
-                toast('Дорога убрана', 'success');
-                await ctx.refresh();
-            } catch (err) {
-                await editorError(ctx, err, form, button);
-            } finally {
-                setBusy(button, false);
+        if(!editingAvailable(ctx)||!form.reportValidity())return;
+        if(ctx.trip.version!==version){showFormError(form,'Маршрут изменился. Открой форму заново.');return;}
+        const mode=modeSelect.value||null;
+        let body={mode,expectedRouteVersion:version};
+        if(mode){
+            const minutes=Number(form.minutes.value), cost=form.cost.value===''?null:Number(form.cost.value);
+            if(!Number.isInteger(minutes)||minutes<1||minutes>MAX_TRANSPORT_MINUTES||cost!==null&&(!Number.isFinite(cost)||cost<0)){
+                showFormError(form,'Проверь время и стоимость переезда');return;
             }
-            return;
+            body={...body,minutes,cost,note:form.note.value.trim()||null};
         }
-
-        const minutes = Number(form.minutes.value);
-        const cost = form.cost.value === '' ? null : Number(form.cost.value);
-        const problems = [];
-        if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TRANSPORT_MINUTES) {
-            problems.push({field: 'minutes', message: `От 1 до ${MAX_TRANSPORT_MINUTES} минут`});
-        }
-        if (Number.isNaN(cost) || cost < 0) {
-            problems.push({field: 'cost', message: 'Цена не меньше 0'});
-        }
-        if (problems.length) {
-            showFieldErrors(form, problems);
-            return;
-        }
-
-        const body = {
-            mode,
-            minutes,
-            cost: cost == null ? null : Math.round(cost * 100) / 100,
-            note: form.note.value.trim() || null
-        };
-        setBusy(button, true, 'Сохраняем...');
-        try {
-            await patch(`/api/v1/trips/${ctx.id}/points/${pointId}/transport`, body);
-            m.close();
-            toast('Дорога обновлена', 'success');
-            await ctx.refresh();
-        } catch (err) {
-            await editorError(ctx, err, form, button);
-        } finally {
-            setBusy(button, false);
-        }
+        await saveManual(ctx,'PATCH','/api/v1/trips/'+ctx.id+'/points/'+pointId+'/transport',body,m,form,form.querySelector('button[type="submit"]'),'Переезд обновлён');
     });
-}
-
-async function editorError(ctx, err, form, button) {
-    if (!(err instanceof ApiError)) {
-        throw err;
-    }
-    const rest = showFieldErrors(form, err.details || []);
-    if (!err.details || !err.details.length || rest.length) {
-        showFormError(form, err.message);
-    }
 }
 
 function priceQualifier(price) {
@@ -208,8 +164,7 @@ function priceQualifier(price) {
     if (price.quality === 'APPROXIMATE' || price.source === 'ESTIMATE') return ' (оценка)';
     return price.quality === 'CONFIRMED' && price.source ? ' (подтверждено)' : ' (источник не указан)';
 }
-
-function pointCard(point, day, showPhotos) {
+function pointCard(point, day, showPhotos, ctx) {
     const type = POINT_TYPES[point.type] || POINT_TYPES.CUSTOM;
     let time = 'Без времени';
     if (point.startTime) time = point.endTime ? `${point.startTime} - ${point.endTime}` : point.startTime;
@@ -245,6 +200,7 @@ function pointCard(point, day, showPhotos) {
                     <i class="fa-solid fa-camera"></i> Фото из 2ГИС
                 </button>` : ''}
             </div>
+            ${pointActions(point,ctx)}
         </div>
     </div>
     <div data-photo-strip="${point.id}" class="hidden px-4 pb-4">
@@ -320,7 +276,7 @@ function tripTransportSummary(days) {
 
 function daySection(day, ctx, showPhotos) {
     const pointsHtml = day.points.length
-        ? day.points.map((p, index) => transportStrip(p, ctx, index) + pointCard(p, day, showPhotos && !!p.dgisId && !!p.catalogVerifiedAt)).join('')
+        ? day.points.map((p, index) => transportStrip(p, ctx, index) + pointCard(p, day, showPhotos && !!p.dgisId && !!p.catalogVerifiedAt, ctx)).join('')
         : day.restDay ? '<div class="p-5 text-sm text-slate-500">День отдыха, посещения не запланированы.</div>' : '<div class="p-5 text-sm text-slate-500">В этот день нет запланированных посещений.</div>';
     return `
     <section class="${CLS.card} overflow-hidden">
@@ -333,6 +289,7 @@ function daySection(day, ctx, showPhotos) {
         </div>
         ${day.summary ? `<p class="border-b border-slate-100 px-5 py-3 text-sm text-slate-600">${esc(day.summary)}</p>` : ''}
         ${weatherBlock(day.weather)}
+        ${dayActions(day,ctx)}
         <div class="divide-y divide-slate-100">${pointsHtml}</div>
     </section>`;
 }
@@ -382,7 +339,7 @@ function bindTransportEditor(root, ctx) {
     root.dataset.transportBound = '1';
     root.addEventListener('click', (event) => {
         const button = event.target.closest('[data-transport-edit]');
-        if (!button || !ctx.editable) return;
+        if (!button || !editingAvailable(ctx)) return;
         transportEditorModal(ctx, button.dataset.transportEdit);
     });
 }
@@ -408,4 +365,5 @@ export function renderItinerary(root, ctx) {
         bindPhotoLoader(root, ctx.id);
     }
     bindTransportEditor(root, ctx);
+    bindManualEditing(root,ctx);
 }

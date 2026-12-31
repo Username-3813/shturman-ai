@@ -49,9 +49,10 @@ public class RoutePointService {
     @Transactional
     public PointResponse updateTransport(Long userId, Long tripId, Long pointId, UpdateTransportRequest request) {
         if (request == null || (request.mode() == null)) {
-            return clearTransport(userId, tripId, pointId);
+            return clearTransport(userId, tripId, pointId, request == null ? null : request.expectedRouteVersion());
         }
         var trip = tripService.lockOwnedEditable(userId, tripId);
+        if(request.expectedRouteVersion()!=null) CatalogPointService.checkVersion(trip,request.expectedRouteVersion());
         if(trip.getDailyPlanning()!=null) throw new ru.shturmanai.exception.ConflictException("Изменение дороги требует пересчёта дневных интервалов");
 
         if (request.minutes() == null) {
@@ -99,7 +100,11 @@ public class RoutePointService {
     /** Убирает участок дороги у точки (например, если две точки пешком идут как одна прогулка). */
     @Transactional
     public PointResponse clearTransport(Long userId, Long tripId, Long pointId) {
+        return clearTransport(userId,tripId,pointId,null);
+    }
+    private PointResponse clearTransport(Long userId,Long tripId,Long pointId,Long expectedVersion) {
         var trip = tripService.lockOwnedEditable(userId, tripId);
+        if(expectedVersion!=null) CatalogPointService.checkVersion(trip,expectedVersion);
         if(trip.getDailyPlanning()!=null) throw new ru.shturmanai.exception.ConflictException("Изменение дороги требует пересчёта дневных интервалов");
         if (trip.getLogistics()!=null) throw new ru.shturmanai.exception.ConflictException("Ручное изменение переезда требует повторной проверки логистики");
         RoutePoint point = loadPoint(pointId, tripId);

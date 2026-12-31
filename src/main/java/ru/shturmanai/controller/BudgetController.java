@@ -150,8 +150,10 @@ public class BudgetController {
     public ResponseEntity<Void> deleteExpense(
             @Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
             @PathVariable Long tripId,
-            @PathVariable Long expenseId) {
-        budgetService.deleteExpense(authUser.id(), tripId, expenseId);
+            @PathVariable Long expenseId,
+            @org.springframework.web.bind.annotation.RequestParam(required=false) Long expectedRouteVersion,
+            @org.springframework.web.bind.annotation.RequestParam(required=false) java.time.Instant expectedUpdatedAt) {
+        budgetService.deleteExpense(authUser.id(), tripId, expenseId,expectedRouteVersion,expectedUpdatedAt);
         return ResponseEntity.noContent().build();
     }
 }

@@ -72,7 +72,7 @@ async function check(ctx){
     catch(e){ctx.generationError=errorText(e);renderGeneration(ctx);}
 }
 async function send(ctx,operation,body,m,button){
-    if(!attached(ctx)||!ctx.generation.canStart||ctx.hoursBusy)return;
+    if(!attached(ctx)||!ctx.generation.canStart||ctx.hoursBusy||ctx.editBusy)return;
     setBusy(button,true,'Запускаем...');
     ctx.generationError='';
     try{
@@ -130,7 +130,7 @@ function rebuildModal(ctx){
 }
 export async function handleGenerationAction(ctx,action,button){
     const s=ctx.generation;
-    if(!s||ctx.hoursBusy||!attached(ctx))return;
+    if(!s||ctx.hoursBusy||ctx.editBusy||!attached(ctx))return;
     if(action==='generate'&&s.canStart)generationModal(ctx);
     else if(action==='rebuild'&&s.canStart)rebuildModal(ctx);
     else if(action==='dismiss-job'){ctx.dismissedJob=s.latest?.jobId;renderGeneration(ctx);}
@@ -152,14 +152,14 @@ export async function handleGenerationAction(ctx,action,button){
 
 export function openHoursModal(ctx){
     const s=ctx.generation, proposal=ctx.openingHours;
-    if(!ctx.owner||!ctx.editable||ctx.hoursBusy||!s?.canStart||!proposal?.points?.length)return;
+    if(!ctx.owner||!ctx.editable||ctx.hoursBusy||ctx.editBusy||!s?.canStart||!proposal?.points?.length)return;
     const max=Math.min(6,proposal.maxPoints);
     const m=modal({title:'Уточнить часы работы',body:'<form class="space-y-3"><p class="text-sm">Выбери 1–'+max+' посещений. Запросы 2ГИС будут выполнены только после подтверждения; брони, цены и время посещения не изменятся.</p>'+
         proposal.points.map(p=>'<label class="flex gap-2 rounded-xl border p-2"><input type="checkbox" name="point" value="'+esc(p.pointId)+'"><span>'+esc(p.name)+' · '+esc(p.date)+'<br><span class="text-xs">'+esc(hoursLabel(p.status))+(p.checkedAt?' · '+esc(p.checkedAt.slice(0,10)):'')+'</span></span></label>').join('')+formError+submit('Подтвердить проверку')+'</form>'});
     const form=m.root.querySelector('form');
     form.addEventListener('submit',async e=>{
         e.preventDefault();
-        if(ctx.hoursBusy||!s.canStart||!attached(ctx))return;
+        if(ctx.hoursBusy||ctx.editBusy||!s.canStart||!attached(ctx))return;
         if(proposal.routeVersion!==ctx.trip.version){showFormError(form,'Маршрут изменился. Открой новый список.');return;}
         let body;
         try{body=hoursRequest(proposal,[...form.querySelectorAll('input:checked')].map(el=>Number(el.value)));}

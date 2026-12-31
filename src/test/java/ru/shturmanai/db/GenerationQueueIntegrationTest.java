@@ -604,6 +604,29 @@ class GenerationQueueIntegrationTest {
         assertEquals(0,service.get(owner,trip).factTotal().signum());
     }
     @Test
+    void expenseEditsAndDeletesRejectStaleTokenV52() {
+        long owner=user(), trip=trip(owner);
+        var service=tripBudget();
+        var category=ru.shturmanai.entity.BudgetCategory.FOOD;
+        var source=ru.shturmanai.entity.Expense.ExpenseSource.MANUAL;
+        var expense=service.addExpense(owner,trip,new ru.shturmanai.service.BudgetService.ExpenseRequest(
+                category,new java.math.BigDecimal("100"),null,"old"),source);
+        var old=service.expenses(owner,trip).getFirst();
+        assertNotNull(old.updatedAt());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.updateExpense(owner,trip,expense.id(),
+                new ru.shturmanai.service.BudgetService.ExpenseRequest(category,null,null,"stale",null,null,null,null,
+                        routeVersion(trip),old.updatedAt().minusSeconds(1))));
+        service.updateExpense(owner,trip,expense.id(),
+                new ru.shturmanai.service.BudgetService.ExpenseRequest(category,null,null,"new",null,null,null,null,
+                        routeVersion(trip),old.updatedAt()));
+        var current=service.expenses(owner,trip).getFirst();
+        assertEquals("new",current.note());
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->service.deleteExpense(owner,trip,expense.id(),
+                routeVersion(trip),old.updatedAt()));
+        service.deleteExpense(owner,trip,expense.id(),routeVersion(trip),current.updatedAt());
+        assertTrue(service.expenses(owner,trip).isEmpty());
+    }
+    @Test
     void budgetConfirmationIsBoundToRevisionAndCannotConfirmRed() {
         long owner=user(),trip=trip(owner),point=budgetPoint(trip);
         var service=tripBudget();

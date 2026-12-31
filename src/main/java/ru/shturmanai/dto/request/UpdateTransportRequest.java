@@ -25,6 +25,10 @@ public record UpdateTransportRequest(
 
         @Schema(description = "Подсказка как добираться, до 255 символов", example = "метро до ст. «Кремлёвская», потом 5 минут пешком")
         @Size(max = 255, message = "Подсказка не длиннее 255 символов")
-        String note
+        String note,
+        @jakarta.validation.constraints.PositiveOrZero Long expectedRouteVersion
 ) {
+    public UpdateTransportRequest(TransportMode mode,Integer minutes,BigDecimal cost,String note) {
+        this(mode,minutes,cost,note,null);
+    }
 }

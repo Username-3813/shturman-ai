@@ -79,6 +79,18 @@ class RoutePointServiceTest {
     }
 
     @Test
+    void staleTransportVersionRejectsEditAndClear() {
+        when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);
+        assertThatThrownBy(() -> service.updateTransport(USER_ID,TRIP_ID,POINT_ID,
+                new UpdateTransportRequest(TransportMode.WALK,10,BigDecimal.ZERO,null,999L)))
+                .isInstanceOf(ru.shturmanai.exception.RouteChangedException.class);
+        assertThatThrownBy(() -> service.updateTransport(USER_ID,TRIP_ID,POINT_ID,
+                new UpdateTransportRequest(null,null,null,null,999L)))
+                .isInstanceOf(ru.shturmanai.exception.RouteChangedException.class);
+        verify(routePointRepository,never()).saveAndFlush(any(RoutePoint.class));
+    }
+
+    @Test
     @DisplayName("Правка дороги сохраняется и пересчитывает бюджет")
     void updatesTransportAndRecalculatesBudget() {
         when(tripService.lockOwnedEditable(USER_ID, TRIP_ID)).thenReturn(trip);

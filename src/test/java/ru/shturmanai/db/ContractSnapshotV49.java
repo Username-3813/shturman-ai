@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ContractSnapshotV49 {
     private static final JsonMapper JSON=JsonMapper.builder().build();
     private static final Set<String> VERBS=Set.of("get","post","put","patch","delete","head","options","trace");
-    private static final Path API=Path.of("docs/api/openapi-v51.json");
+    private static final Path API=Path.of("docs/api/openapi-v52.json");
     private static final Path DB=Path.of("docs/database/physical-schema-v42.md");
     private static final Path ER=Path.of("docs/database/relationships-v42.md");
     private ContractSnapshotV49(){}
