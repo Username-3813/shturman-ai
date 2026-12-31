@@ -46,7 +46,7 @@ export async function renderList(container) {
                     <h1 class="text-2xl font-bold">Мои поездки</h1>
                     <p class="text-slate-500">Всего: ${esc(data.totalElements)}</p>
                 </div>
-                <a href="#/" class="${CLS.btn} ${CLS.primary}"><i class="fa-solid fa-plus"></i> Новая поездка</a>
+                <a href="#/prepare" class="${CLS.btn} ${CLS.primary}"><i class="fa-solid fa-plus"></i> Новая поездка</a>
             </div>`;
 
         if (!data.content.length) {
@@ -57,7 +57,7 @@ export async function renderList(container) {
                     </div>
                     <h2 class="text-lg font-semibold">Пока нет ни одной поездки</h2>
                     <p class="mt-1 text-slate-500">Создай первую, и AI составит маршрут.</p>
-                    <a href="#/" class="${CLS.btn} ${CLS.primary} mt-5">Создать поездку</a>
+                    <a href="#/prepare" class="${CLS.btn} ${CLS.primary} mt-5">Создать поездку</a>
                 </div></section>`;
             return;
         }

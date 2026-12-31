@@ -3,6 +3,7 @@ import {CLS, esc, toast} from './ui.js';
 import * as authViews from './views/auth.js';
 import * as home from './views/home.js';
 import * as profile from './views/profile.js';
+import * as preparation from './views/preparation.js';
 import * as trip from './views/trip.js';
 import * as trips from './views/trips.js';
 import {renderGuest} from './views/guest.js';
@@ -14,6 +15,7 @@ const routes = [
     {re: /^#?\/?$/, view: home.render},
     {re: /^#\/login$/, view: authViews.renderLogin, guestOnly: true},
     {re: /^#\/register$/, view: authViews.renderRegister, guestOnly: true},
+    {re: /^#\/prepare(?:\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/i, view: preparation.render, auth: true},
     {re: /^#\/trips$/, view: trips.renderList, auth: true},
     {re: /^#\/trips\/(\d+)$/, view: trip.render, auth: true},
     {re: /^#\/profile$/, view: profile.render, auth: true}
@@ -30,7 +32,7 @@ function navLink(href, icon, text) {
 function renderHeader() {
     const logged = isLoggedIn();
     const links = logged
-        ? navLink('#/', 'fa-plus', 'Новая поездка') + navLink('#/trips', 'fa-suitcase-rolling', 'Мои поездки')
+        ? navLink('#/prepare', 'fa-plus', 'Новая поездка') + navLink('#/trips', 'fa-suitcase-rolling', 'Мои поездки')
         + navLink('#/profile', 'fa-user', 'Профиль')
         : navLink('#/', 'fa-house', 'Главная')
         + `<a href="#/login" class="${CLS.btn} ${CLS.ghost} py-2">Войти</a>`

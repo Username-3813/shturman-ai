@@ -59,7 +59,9 @@ export async function render(container) {
     </section>
 
     <section class="relative mx-auto -mt-24 max-w-4xl px-4">
+        <div class="${CLS.card} mb-4 p-5 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-bold">Подготовь поездку в диалоге</h2><p class="text-sm text-slate-600">Расскажи о планах ИИ или уточни параметры без ИИ. Поездка создаётся только после подтверждения.</p></div><a href="#/prepare" class="${CLS.btn} ${CLS.primary}">Начать диалог</a></div>
         <form id="trip-form" class="${CLS.card} fade-in p-6 shadow-xl sm:p-8" novalidate>
+            <h2 class="mb-4 text-xl font-bold">Ручная форма без диалога</h2>
             <div class="mb-5 flex flex-wrap items-center gap-2" id="quick-filters">
                 <span class="mr-1 text-sm font-medium text-slate-500">Быстрый выбор:</span>
                 <button type="button" data-quick="weekend" class="rounded-full border border-slate-200 px-4 py-1.5 text-sm transition hover:border-brand-500 hover:text-brand-700">Выходные</button>
@@ -135,12 +137,12 @@ export async function render(container) {
 
     <section class="mx-auto mt-12 grid max-w-4xl gap-4 px-4 text-center sm:grid-cols-3">
         <div class="${CLS.card} p-5">
-            <div class="text-3xl font-extrabold text-brand-600">12 480</div>
-            <div class="mt-1 text-sm text-slate-500">маршрутов собрано</div>
+            <div class="text-3xl font-extrabold text-brand-600">1–14</div>
+            <div class="mt-1 text-sm text-slate-500">дней в одной поездке</div>
         </div>
         <div class="${CLS.card} p-5">
-            <div class="text-3xl font-extrabold text-brand-600">любой</div>
-            <div class="mt-1 text-sm text-slate-500">город России</div>
+            <div class="text-3xl font-extrabold text-brand-600">Россия</div>
+            <div class="mt-1 text-sm text-slate-500">планирование по городам</div>
         </div>
         <div class="${CLS.card} p-5">
             <div class="text-3xl font-extrabold text-brand-600">PDF</div>
@@ -165,7 +167,7 @@ export async function render(container) {
 
     <section class="mx-auto mt-16 max-w-6xl px-4">
         <h2 class="text-2xl font-bold">Пример маршрута на выходные</h2>
-        <p class="mt-1 text-slate-500">Так выглядит готовый план на три дня в Казани.</p>
+        <p class="mt-1 text-slate-500">Иллюстративный пример на три дня, не проверенный маршрут.</p>
         <div class="mt-6 grid gap-4 md:grid-cols-3">
             ${EXAMPLE_DAYS.map((day) => `
             <div class="${CLS.card} p-5">
@@ -263,9 +265,9 @@ export async function render(container) {
                 toast('Сначала выбери даты поездки', 'info');
                 return;
             }
-            const people = Number(form.peopleCount.value) || 1;
+            const people = (Number(form.adultsCount.value) || 1) + (Number(form.childrenCount.value) || 0);
             form.budget.value = 2000 * daysBetween(form.startDate.value, form.endDate.value) * people;
-            toast('Бюджет рассчитан: 2 000 ₽ на человека в день', 'info');
+            toast('Пример лимита: 2 000 ₽ на человека в день, не расчёт реальных цен', 'info');
         } else if (kind === 'kids') {
             state.withChildren = !state.withChildren;
             if (state.withChildren) {

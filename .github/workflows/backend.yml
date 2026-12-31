@@ -24,6 +24,11 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Frontend preparation workflow tests
+        run: node --test tests/frontend/preparation-session.test.mjs
       - name: Java and PostgreSQL integration tests
         run: bash ./mvnw -B -ntp clean verify
       - name: Validate operations scripts

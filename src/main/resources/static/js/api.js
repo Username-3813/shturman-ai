@@ -6,11 +6,13 @@ let localAuthTail = Promise.resolve();
 const authChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('shturman-auth') : null;
 
 export class ApiError extends Error {
-    constructor(status, body) {
+    constructor(status, body, retryAfter = null) {
         super((body && body.message) || 'Не удалось выполнить запрос');
         this.status = status;
         this.body = body;
         this.details = (body && body.details) || [];
+        this.code = body?.code || null;
+        this.retryAfter = /^\d+$/.test(retryAfter || '') ? Number(retryAfter) : null;
     }
 }
 
@@ -168,7 +170,7 @@ export async function api(method, path, body, options = {}) {
     const data = await safeJson(response);
     if (!response.ok) {
         if (response.status === 401 && auth) sessionExpired();
-        throw new ApiError(response.status, data);
+        throw new ApiError(response.status, data, response.headers.get('Retry-After'));
     }
     return data;
 }
