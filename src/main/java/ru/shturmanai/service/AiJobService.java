@@ -8,6 +8,7 @@ import ru.shturmanai.ai.CatalogCandidates;
 import ru.shturmanai.repository.RoutePointRepository;
 import ru.shturmanai.ai.PacePolicy;
 import ru.shturmanai.ai.RouteGenerationRequest;
+import ru.shturmanai.ai.TripPreparation;
 import ru.shturmanai.ai.RoutePreferences;
 import ru.shturmanai.dto.request.GenerateItineraryRequest;
 import ru.shturmanai.entity.AiGenerationJob;
@@ -172,7 +173,8 @@ public class AiJobService {
                         PacePolicy.of(pace, paceSettings, jsonMapper)),
                 regenerate, null, constraints)
                 .withTravelerProfileUsage(request==null?null:request.useTravelerProfile())
-                .withPlannerProfile(plannerProfiles.current());
+                .withPlannerProfile(plannerProfiles.current())
+                .withSearchHints(TripPreparation.readHints(trip.searchHints(),jsonMapper));
 
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
@@ -233,7 +235,8 @@ public class AiJobService {
                 true, null, new PlanningConstraints(trip.getArrivalTime(), trip.getDepartureTime(), List.of(), false, TripLogistics.read(trip.getLogistics()),DailyPlanningSettings.read(trip.getDailyPlanning()),trip.restDays()),
                 new RouteGenerationRequest.PartialScope(selected.stream().map(ru.shturmanai.entity.DayPlan::getId).toList()))
                 .withTravelerProfileUsage(request.useTravelerProfile())
-                .withPlannerProfile(plannerProfiles.current());
+                .withPlannerProfile(plannerProfiles.current())
+                .withSearchHints(TripPreparation.readHints(trip.searchHints(),jsonMapper));
         AiGenerationJob job = new AiGenerationJob();
         job.setTripId(tripId);
         job.setStatus(AiJobStatus.PENDING);

@@ -250,6 +250,8 @@ public Trip update(Long userId, Long tripId, UpdateTripRequest request) {
             && (request.pace()!=null || request.paceSettings()!=null || request.transportPreference()!=null))
         throw new ConflictException("Сначала сбрось логистику или перестрой маршрут с новыми параметрами");
 
+    if (request.city() != null || request.interests() != null) trip.setSearchHints(null);
+
     if (request.city() != null) {
         if (request.city().isBlank()) {
             throw new BadRequestException("Город не должен быть пустым");

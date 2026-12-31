@@ -15,6 +15,10 @@ public interface AiClient {
                                                 TravelerPreferences.RouteHints hints) {
         return generateRoute(request,candidates);
     }
+    /** Нормализация до создания поездки, без доступа к каталогу или маршрутам. */
+    default TripPreparation.Extracted prepareTrip(TripPreparation.Fields fields,String message) {
+        throw new ru.shturmanai.exception.ExternalServiceException("Диалог подготовки недоступен");
+    }
     ChatResponse chat(ChatRequest request);
     default ChatResponse chat(ChatRequest request,TravelerPreferences preferences) {
         return chat(request);

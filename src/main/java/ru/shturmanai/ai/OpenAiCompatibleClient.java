@@ -95,6 +95,13 @@ public class OpenAiCompatibleClient implements AiClient {
     }
 
     @Override
+    public TripPreparation.Extracted prepareTrip(TripPreparation.Fields fields,String message) {
+        String text=callCompletion(TripPreparationPrompt.SYSTEM,
+                TripPreparationPrompt.user(jsonMapper,fields,message),"trip-preparation",Math.min(maxTokens,1600));
+        return TripPreparationPrompt.parse(jsonMapper,text,message);
+    }
+
+    @Override
     public ChatResponse chat(ChatRequest request) {
         return chat(request,null);
     }
@@ -128,10 +135,14 @@ public class OpenAiCompatibleClient implements AiClient {
     }
 
     private String callCompletion(String systemPrompt, String userPrompt, String logTag) {
-        String requestBody = jsonMapper.writeValueAsString(buildRequestBody(systemPrompt, userPrompt));
+        return callCompletion(systemPrompt,userPrompt,logTag,maxTokens);
+    }
+
+    private String callCompletion(String systemPrompt,String userPrompt,String logTag,int outputLimit) {
+        String requestBody = jsonMapper.writeValueAsString(buildRequestBody(systemPrompt, userPrompt,outputLimit));
         try {
             String raw = callGate.execute(ProviderOperation.AI_COMPLETION,
-                    requestBody.getBytes(StandardCharsets.UTF_8).length, maxTokens, model, completionUrl,
+                    requestBody.getBytes(StandardCharsets.UTF_8).length, outputLimit, model, completionUrl,
                     () -> restClient.post()
                             .uri(completionUrl)
                             .header("Authorization", "Bearer " + apiKey)
@@ -152,7 +163,7 @@ public class OpenAiCompatibleClient implements AiClient {
         }
     }
 
-    private ObjectNode buildRequestBody(String systemPrompt, String userPrompt) {
+    private ObjectNode buildRequestBody(String systemPrompt, String userPrompt,int outputLimit) {
         ObjectNode body = jsonMapper.createObjectNode();
         body.put("model", model);
         ObjectNode sys = jsonMapper.createObjectNode();
@@ -163,7 +174,7 @@ public class OpenAiCompatibleClient implements AiClient {
         body.set("messages", messages);
         ObjectNode opts = jsonMapper.createObjectNode();
         opts.put("temperature", temperature);
-        opts.put("max_tokens", maxTokens);
+        opts.put("max_tokens", outputLimit);
         body.setAll(opts);
         return body;
     }

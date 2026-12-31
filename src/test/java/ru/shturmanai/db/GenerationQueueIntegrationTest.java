@@ -3810,4 +3810,109 @@ class GenerationQueueIntegrationTest {
                 "same", String.class, mark -> { throw new IllegalStateException("preflight"); }));
         assertFalse(idempotency.executeExternal(owner, "chat:test", safe, "same", String.class, mark -> "ok").replay());
     }
+
+    private ru.shturmanai.ai.TripPreparation.Fields preparationFields() {
+        return new ru.shturmanai.ai.TripPreparation.Fields("Казань",LocalDate.of(2027,5,10),LocalDate.of(2027,5,11),
+                new java.math.BigDecimal("25000"),2,0,List.of("история"),ru.shturmanai.ai.Pace.SLOW,"WALK",5);
+    }
+
+    private ru.shturmanai.service.TripPreparationService preparationWith(
+            ru.shturmanai.ai.AiClient ai,boolean aiEnabled) {
+        var realTrips=app.getBean(ru.shturmanai.service.TripService.class);
+        var fakeTrips=org.mockito.Mockito.mock(ru.shturmanai.service.TripService.class);
+        org.mockito.Mockito.when(fakeTrips.create(org.mockito.ArgumentMatchers.anyLong(),org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation->realTrips.createFromPublication(invocation.getArgument(0),invocation.getArgument(1),
+                        new ru.shturmanai.integration.geocoding.GeocodeResult("Казань",new java.math.BigDecimal("55.79"),
+                                new java.math.BigDecimal("49.10"),"Europe/Moscow")));
+        var switches=org.mockito.Mockito.mock(ru.shturmanai.service.SwitchService.class);
+        org.mockito.Mockito.when(switches.isEnabled(ru.shturmanai.entity.ServiceSwitch.Service.AI)).thenReturn(aiEnabled);
+        return new ru.shturmanai.service.TripPreparationService(app.getBean(ru.shturmanai.service.TripPreparationStore.class),
+                idempotency,fakeTrips,app.getBean(QuotaService.class),risks(),switches,ai,
+                app.getBean(tools.jackson.databind.json.JsonMapper.class));
+    }
+
+    @Test
+    void preparationManualFormIsPrivateVersionedAndCreatesExactlyOneDraftWithoutJob() {
+        long owner=user(),stranger=user();
+        var service=app.getBean(ru.shturmanai.service.TripPreparationService.class);
+        var ai=org.mockito.Mockito.mock(ru.shturmanai.ai.AiClient.class);
+        var fake=preparationWith(ai,true);
+        var draft=service.start(owner);
+        assertEquals(draft.id(),service.start(owner).id());
+        assertThrows(ru.shturmanai.exception.NotFoundException.class,()->service.get(stranger,draft.id()));
+        var form=new ru.shturmanai.service.TripPreparationService.TurnRequest(draft.version(),preparationFields(),null,false,false,false);
+        String key=UUID.randomUUID().toString();
+        var ready=fake.turn(owner,draft.id(),form,key);
+        assertTrue(ready.readyToConfirm());
+        assertEquals(ready,fake.turn(owner,draft.id(),form,key));
+        assertThrows(ru.shturmanai.exception.ConflictException.class,()->fake.turn(owner,draft.id(),form,UUID.randomUUID().toString()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM trips WHERE owner_id=?",Integer.class,owner));
+        var confirm=new ru.shturmanai.service.TripPreparationService.ConfirmRequest(ready.version(),true);
+        String createKey=UUID.randomUUID().toString();
+        var created=fake.confirm(owner,draft.id(),confirm,createKey);
+        assertEquals(created,fake.confirm(owner,draft.id(),confirm,createKey));
+        assertEquals(created,fake.confirm(owner,draft.id(),confirm,UUID.randomUUID().toString()));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*)::int FROM trips WHERE owner_id=?",Integer.class,owner));
+        assertEquals("DRAFT",jdbc.queryForObject("SELECT status FROM trips WHERE id=?",String.class,created.tripId()));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM ai_generation_jobs WHERE trip_id=?",Integer.class,created.tripId()));
+        assertEquals("CREATED",service.get(owner,draft.id()).state());
+        org.mockito.Mockito.verifyNoInteractions(ai);
+    }
+
+    @Test
+    void preparationAiFailureRequiresExplicitManualReviewAndNoAutomaticTrip() {
+        long owner=user();
+        var service=app.getBean(ru.shturmanai.service.TripPreparationService.class);
+        var ai=org.mockito.Mockito.mock(ru.shturmanai.ai.AiClient.class);
+        var draft=service.start(owner);
+        var fake=preparationWith(ai,true);
+        var message=new ru.shturmanai.service.TripPreparationService.TurnRequest(draft.version(),preparationFields(),"Хочу в Казань",false,false,true);
+        org.mockito.Mockito.when(ai.prepareTrip(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenThrow(new ru.shturmanai.ai.AiResponseException("test invalid"));
+        String key=UUID.randomUUID().toString();
+        var review=fake.turn(owner,draft.id(),message,key);
+        assertEquals("MANUAL_AI_INVALID",review.mode());
+        assertFalse(review.readyToConfirm());
+        assertTrue(review.questions().contains("REVIEW_UNRESOLVED_REQUIREMENTS"));
+        assertEquals(review,fake.turn(owner,draft.id(),message,key));
+        org.mockito.Mockito.verify(ai,org.mockito.Mockito.times(1)).prepareTrip(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+        assertThrows(BadRequestException.class,()->fake.confirm(owner,draft.id(),
+                new ru.shturmanai.service.TripPreparationService.ConfirmRequest(review.version(),true),UUID.randomUUID().toString()));
+        var ready=fake.turn(owner,draft.id(),new ru.shturmanai.service.TripPreparationService.TurnRequest(
+                review.version(),preparationFields(),null,true,false,false),UUID.randomUUID().toString());
+        assertTrue(ready.readyToConfirm());
+        assertEquals("CANCELLED",service.cancel(owner,draft.id(),ready.version()).state());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM trips WHERE owner_id=?",Integer.class,owner));
+        assertFalse(service.get(owner,draft.id()).readyToConfirm());
+    }
+
+    @Test
+    void preparationAiHintsArePersistedOnlyAfterConfirmationAndDisabledAiDoesNotCallModel() {
+        long owner=user();
+        var service=app.getBean(ru.shturmanai.service.TripPreparationService.class);
+        var ai=org.mockito.Mockito.mock(ru.shturmanai.ai.AiClient.class);
+        var draft=service.start(owner);
+        var fake=preparationWith(ai,false);
+        var disabled=fake.turn(owner,draft.id(),new ru.shturmanai.service.TripPreparationService.TurnRequest(
+                draft.version(),preparationFields(),"Хочу в Кремль",false,false,true),UUID.randomUUID().toString());
+        assertEquals("MANUAL_AI_DISABLED",disabled.mode());
+        org.mockito.Mockito.verifyNoInteractions(ai);
+        var reviewed=fake.turn(owner,draft.id(),new ru.shturmanai.service.TripPreparationService.TurnRequest(
+                disabled.version(),preparationFields(),null,true,false,false),UUID.randomUUID().toString());
+        var hint=new ru.shturmanai.ai.TripPreparation.SearchHint(ru.shturmanai.ai.TripPreparation.Kind.NAME,"Кремль",
+                ru.shturmanai.ai.TripPreparation.Category.architecture,List.of());
+        org.mockito.Mockito.when(ai.prepareTrip(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new ru.shturmanai.ai.TripPreparation.Extracted(ru.shturmanai.ai.TripPreparation.Fields.empty(),List.of(hint),false));
+        fake=preparationWith(ai,true);
+        var ready=fake.turn(owner,draft.id(),new ru.shturmanai.service.TripPreparationService.TurnRequest(
+                reviewed.version(),null,"Хочу в Кремль",false,false,true),UUID.randomUUID().toString());
+        assertTrue(ready.readyToConfirm());
+        assertEquals(List.of(hint),ready.searchHints());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*)::int FROM trips WHERE owner_id=?",Integer.class,owner));
+        var created=fake.confirm(owner,draft.id(),new ru.shturmanai.service.TripPreparationService.ConfirmRequest(
+                ready.version(),true),UUID.randomUUID().toString());
+        var payload=jdbc.queryForObject("SELECT search_hints FROM trips WHERE id=?",String.class,created.tripId());
+        assertEquals(List.of(hint),ru.shturmanai.ai.TripPreparation.readHints(payload,app.getBean(tools.jackson.databind.json.JsonMapper.class)));
+        assertFalse(jdbc.queryForObject("SELECT payload FROM trip_preparations WHERE owner_id=?",String.class,owner).contains("Кремль"));
+    }
 }

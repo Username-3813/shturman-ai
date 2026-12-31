@@ -251,11 +251,6 @@ public class AiJobRunner {
     /** Фразы поиска по интересам поездки: текущий предел шесть фраз на задачу. */
     private List<String> queryPhrases(RouteGenerationRequest request) {
         var base=request.groupInterests().queryPhrases(request.interests());
-        if(!wantsVenue(request)) return base;
-        var phrases=new java.util.LinkedHashSet<String>();
-        if(!base.isEmpty()) phrases.add(base.getFirst());
-        phrases.add("кафе");
-        phrases.addAll(base);
-        return phrases.stream().limit(6).toList();
+        return TripPreparation.searchPhrases(base,request.searchHints(),wantsVenue(request));
     }
 }

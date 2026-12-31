@@ -77,6 +77,12 @@ public class Trip {
     @Column(name = "daily_agenda", columnDefinition = "TEXT")
     private String dailyAgenda;
 
+    @Column(name = "search_hints", columnDefinition = "TEXT")
+    private String searchHints;
+
+    public String searchHints() { return searchHints; }
+    public void setSearchHints(String value) { searchHints=value; }
+
     @Column(name = "rest_days", columnDefinition = "TEXT")
     private String restDays;
 
