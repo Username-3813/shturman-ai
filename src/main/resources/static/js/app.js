@@ -2,6 +2,7 @@ import {isLoggedIn, restoreSession} from './api.js';
 import {CLS, esc, toast} from './ui.js';
 import * as authViews from './views/auth.js';
 import * as home from './views/home.js';
+import * as demo from './views/demo.js';
 import * as profile from './views/profile.js';
 import * as preparation from './views/preparation.js';
 import * as trip from './views/trip.js';
@@ -13,6 +14,7 @@ const header = document.getElementById('header');
 
 const routes = [
     {re: /^#?\/?$/, view: home.render},
+    {re: /^#\/demo$/, view: demo.render},
     {re: /^#\/login$/, view: authViews.renderLogin, guestOnly: true},
     {re: /^#\/register$/, view: authViews.renderRegister, guestOnly: true},
     {re: /^#\/prepare(?:\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/i, view: preparation.render, auth: true},
@@ -31,12 +33,12 @@ function navLink(href, icon, text) {
 
 function renderHeader() {
     const logged = isLoggedIn();
-    const links = logged
+    const links = navLink('#/demo', 'fa-compass', 'Демо') + (logged
         ? navLink('#/prepare', 'fa-plus', 'Новая поездка') + navLink('#/trips', 'fa-suitcase-rolling', 'Мои поездки')
         + navLink('#/profile', 'fa-user', 'Профиль')
         : navLink('#/', 'fa-house', 'Главная')
         + `<a href="#/login" class="${CLS.btn} ${CLS.ghost} py-2">Войти</a>`
-        + `<a href="#/register" class="${CLS.btn} ${CLS.primary} py-2">Регистрация</a>`;
+        + `<a href="#/register" class="${CLS.btn} ${CLS.primary} py-2">Регистрация</a>`);
 
     header.innerHTML = `
     <div class="sticky top-0 z-40 border-b border-slate-100 bg-white/90 backdrop-blur">
@@ -133,21 +135,31 @@ if (guestMatch) {
         app.innerHTML = '<section class="mx-auto max-w-md px-4 py-24 text-center text-slate-600">Не удалось открыть маршрут. Обнови страницу.</section>';
     });
 } else {
-    const initialization = restoreSession();
-    window.addEventListener('hashchange', () => initialization.then(navigate));
+    let initialization, navigationSequence = 0;
+    function navigateAfterSession() {
+        const sequence = ++navigationSequence;
+        if (location.hash === '#/demo') return navigate();
+        // Clear the isolated demonstration immediately, even while restoring a real session.
+        if (app.querySelector('[data-demo-root]')) app.replaceChildren();
+        initialization ??= restoreSession();
+        return initialization.then(() => { if (sequence === navigationSequence) return navigate(); });
+    }
+    window.addEventListener('hashchange', navigateAfterSession);
     window.addEventListener('session-expired', () => {
+        if (location.hash === '#/demo') { initialization = undefined; return; }
         sessionStorage.setItem('tp.next', location.hash || '#/');
         toast('Сессия истекла. Войди снова', 'error');
         location.hash = '#/login';
     });
     window.addEventListener('session-changed', () => {
+        if (location.hash === '#/demo') { initialization = undefined; renderHeader(); return; }
         // Other tab logged in/out. Clear the previous account's visible data immediately.
         app.replaceChildren();
         renderHeader();
         location.hash = '#/login';
         location.reload();
     });
-    initialization.then(navigate);
+    navigateAfterSession();
 }
 
 if ('serviceWorker' in navigator) {

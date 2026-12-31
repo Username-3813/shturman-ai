@@ -1,9 +1,9 @@
 /* Service worker приложения Штурман AI */
-const VERSION = 'v7';
+const VERSION = 'v8';
 const APP_SHELL_CACHE = `tp-app-shell-${VERSION}`;
 const APP_SHELL = [
     '/', '/index.html', '/css/app.css', '/js/app.js', '/js/api.js', '/js/ui.js',
-    '/js/views/home.js', '/js/views/auth.js', '/js/views/trips.js', '/js/views/trip.js',
+    '/js/views/home.js', '/js/views/demo.js', '/js/views/demo-session.js', '/js/views/auth.js', '/js/views/trips.js', '/js/views/trip.js',
     '/js/views/trip-panels.js', '/js/views/trip-map.js', '/js/views/map-model.js', '/js/views/trip-itinerary.js',
     '/js/views/trip-travel.js', '/js/views/travel-planning.js', '/js/views/weather-scenario.js',
     '/js/views/trip-members.js', '/js/views/trip-packing.js', '/js/views/weather-advice.js',

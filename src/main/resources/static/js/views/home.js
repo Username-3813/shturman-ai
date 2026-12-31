@@ -60,6 +60,7 @@ export async function render(container) {
 
     <section class="relative mx-auto -mt-24 max-w-4xl px-4">
         <div class="${CLS.card} mb-4 p-5 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-bold">Подготовь поездку в диалоге</h2><p class="text-sm text-slate-600">Расскажи о планах ИИ или уточни параметры без ИИ. Поездка создаётся только после подтверждения.</p></div><a href="#/prepare" class="${CLS.btn} ${CLS.primary}">Начать диалог</a></div>
+        <div class="${CLS.card} mb-4 p-5 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-bold">Попробуй деморежим</h2><p class="text-sm text-slate-600">Пять готовых маршрутов, условные расходы и имитация ИИ. Без регистрации и платных API.</p></div><a href="#/demo" class="${CLS.btn} ${CLS.ghost}">Открыть демо</a></div>
         <form id="trip-form" class="${CLS.card} fade-in p-6 shadow-xl sm:p-8" novalidate>
             <h2 class="mb-4 text-xl font-bold">Ручная форма без диалога</h2>
             <div class="mb-5 flex flex-wrap items-center gap-2" id="quick-filters">
