@@ -2400,6 +2400,55 @@ class GenerationQueueIntegrationTest {
     }
 
     @Test
+    void expiredLeaseBeforeProviderIsRetriedOnceAndOldClaimIsFenced() {
+        configureBudget(1000,1000);
+        long owner=user(), trip=trip(owner);
+        var job=enqueue(owner,trip,key());
+        var first=jobs.claimNext().orElseThrow();
+        assertEquals(1,first.attempt());
+        var start=jobs.getOwned(owner,job.jobId()).getStartedAt();
+        jdbc.update("UPDATE ai_generation_jobs SET lease_expires_at=(NOW() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=?",job.jobId());
+        assertTrue(jobs.expiredCandidates().stream().anyMatch(x->x.getId().equals(job.jobId())));
+        assertTrue(jobs.failExpired(job.jobId(),trip));
+        assertEquals(AiJobStatus.PENDING,jobs.getOwned(owner,job.jobId()).getStatus());
+        assertEquals(1,quota(owner));
+        assertTrue(jobs.claimNext().isEmpty()); // backoff
+        jdbc.update("UPDATE ai_generation_jobs SET next_attempt_at=(NOW() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=?",job.jobId());
+        var second=jobs.claimNext().orElseThrow();
+        assertEquals(job.jobId(),second.id());assertEquals(2,second.attempt());
+        assertEquals(start,jobs.getOwned(owner,job.jobId()).getStartedAt());
+        new ProviderCallContext(owner,job.jobId(),first.attempt()).run(()->{
+            assertThrows(RouteChangedException.class,()->jobs.requireCurrent(job.jobId()));
+            jobs.fail(job.jobId(),"STALE_WORKER");
+            assertThrows(ProviderBudgetException.class,()->gate().execute(ProviderOperation.DGIS_PLACES,()->fail("Stale provider call")));
+            app.getBean(ItineraryApplyService.class).apply(job.jobId(),"{}",SelectionMode.AI,null,prepared(false));
+        });
+        assertEquals(AiJobStatus.RUNNING,jobs.getOwned(owner,job.jobId()).getStatus());
+        assertEquals(0,callCount());
+        jdbc.update("UPDATE ai_generation_jobs SET lease_expires_at=(NOW() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=?",job.jobId());
+        assertTrue(jobs.failExpired(job.jobId(),trip));
+        assertEquals(AiJobStatus.DEAD,jobs.getOwned(owner,job.jobId()).getStatus());
+        assertEquals(0,quota(owner));assertEquals(1,attempts(owner));assertTrue(jobs.claimNext().isEmpty());
+    }
+
+    @Test
+    void leaseExpiryAfterJournalEntryNeverReplaysTheProviderCall() {
+        configureBudget(1000,1000);
+        long owner=user(), trip=trip(owner);
+        var job=enqueue(owner,trip,key());var claim=jobs.claimNext().orElseThrow();
+        new ProviderCallContext(owner,job.jobId(),claim.attempt()).run(()->{
+            jobs.requireCurrent(job.jobId());
+            gate().execute(ProviderOperation.DGIS_PLACES,()->"test-only");
+        });
+        jdbc.update("UPDATE ai_generation_jobs SET lease_expires_at=(NOW() AT TIME ZONE 'UTC')-interval '1 second' WHERE id=?",job.jobId());
+        assertTrue(jobs.failExpired(job.jobId(),trip));
+        var done=jobs.getOwned(owner,job.jobId());
+        assertEquals(AiJobStatus.DEAD,done.getStatus());
+        assertTrue(done.getErrorMessage().startsWith("PROVIDER_CALL_ALREADY_SENT"));
+        assertTrue(jobs.claimNext().isEmpty());assertEquals(1,callCount());assertEquals(0,quota(owner));
+    }
+
+    @Test
     void rollbackDoesNotLeaveTaskOrQuotaAndCascadeDeleteRefundsPending() {
         long owner = user(), trip = trip(owner);
         String key = key();
@@ -2571,6 +2620,47 @@ class GenerationQueueIntegrationTest {
         assertEquals(2,dayIds(trip).size());
         assertTrue(jobs.warningsOf(jobs.getOwned(owner,next.jobId())).stream().anyMatch(w->w.startsWith("DATA_STALE")));
         assertNotNull(pointId(trip,"new-first"));
+    }
+
+    @Test
+    void openingHoursProposalIsFreeAndRefreshPreservesVisitOnClosureOrOutage() {
+        long owner=user(), trip=trip(owner);
+        var date=LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).plusDays(1);
+        jdbc.update("UPDATE trips SET start_date=?,end_date=? WHERE id=?",date,date.plusDays(1),trip);
+        applyCatalogJob(owner,enqueue(owner,trip,key()),List.of(planningPlace("hours-place")));
+        long point=pointId(trip,"hours-place");
+        var old=app.getBean(ru.shturmanai.repository.RoutePointRepository.class).findById(point).orElseThrow();
+        var mock=org.mockito.Mockito.mock(ru.shturmanai.service.PlaceSearchService.class);
+        var service=new ru.shturmanai.service.OpeningHoursRefreshService(app.getBean(ru.shturmanai.service.TripService.class),
+                app.getBean(ru.shturmanai.repository.TripRepository.class),app.getBean(ru.shturmanai.repository.DayPlanRepository.class),
+                app.getBean(ru.shturmanai.repository.RoutePointRepository.class),app.getBean(ru.shturmanai.repository.AiGenerationJobRepository.class),
+                mock,app.getBean(PlatformTransactionManager.class));
+        var first=service.proposal(owner,trip);
+        assertEquals(List.of(point),first.points().stream().map(ru.shturmanai.service.OpeningHoursRefreshService.Item::pointId).toList());
+        org.mockito.Mockito.verifyNoInteractions(mock);
+        assertThrows(RouteChangedException.class,()->service.refresh(owner,trip,
+                new ru.shturmanai.service.OpeningHoursRefreshService.Request(first.routeVersion()-1,List.of(point),true)));
+        org.mockito.Mockito.verifyNoInteractions(mock);
+        org.mockito.Mockito.when(mock.verifiedPlace(org.mockito.ArgumentMatchers.eq(owner),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.eq("hours-place")))
+                .thenThrow(new ru.shturmanai.exception.ExternalServiceException("TEST_TIMEOUT"));
+        var result=service.refresh(owner,trip,new ru.shturmanai.service.OpeningHoursRefreshService.Request(first.routeVersion(),List.of(point),true));
+        assertEquals("DATA_STALE",result.points().getFirst().status());
+        assertEquals(first.routeVersion(),result.routeVersion());assertNull(result.points().getFirst().checkedAt());
+        org.mockito.Mockito.reset(mock);
+        var catalog=planningPlace("hours-place");
+        var hours=new ru.shturmanai.integration.catalog.CatalogOpeningHours(Map.of(),Map.of(date,List.of()),null,null);
+        var closed=new ru.shturmanai.integration.catalog.CatalogPlace(catalog.externalId(),catalog.name(),catalog.address(),catalog.latitude(),catalog.longitude(),
+                catalog.rating(),catalog.reviewsCount(),catalog.rubrics(),catalog.photos(),catalog.type(),hours);
+        org.mockito.Mockito.when(mock.verifiedPlace(org.mockito.ArgumentMatchers.eq(owner),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.eq("hours-place")))
+                .thenReturn(closed);
+        result=service.refresh(owner,trip,new ru.shturmanai.service.OpeningHoursRefreshService.Request(first.routeVersion(),List.of(point),true));
+        assertEquals("WORKING_HOURS_MISMATCH",result.points().getFirst().status());
+        assertNotNull(result.points().getFirst().checkedAt());assertTrue(result.routeVersion()>first.routeVersion());
+        var preserved=app.getBean(ru.shturmanai.repository.RoutePointRepository.class).findById(point).orElseThrow();
+        assertEquals(old.getStartTime(),preserved.getStartTime());assertEquals(old.getEndTime(),preserved.getEndTime());
+        assertEquals(old.getCostEstimate(),preserved.getCostEstimate());assertEquals(old.getCatalogVerifiedAt(),preserved.getCatalogVerifiedAt());
+        assertTrue(service.proposal(owner,trip).points().isEmpty());
+        org.mockito.Mockito.verify(mock,org.mockito.Mockito.times(1)).verifiedPlace(org.mockito.ArgumentMatchers.eq(owner),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.eq("hours-place"));
     }
 
     private long routeVersion(long trip) {

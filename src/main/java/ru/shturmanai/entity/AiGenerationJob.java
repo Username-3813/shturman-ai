@@ -79,6 +79,22 @@ public class AiGenerationJob {
     public Long getReservedQuotaUserId() { return reservedQuotaUserId; }
     public void setReservedQuotaUserId(Long userId) { this.reservedQuotaUserId = userId; }
 
+    @Column(name="attempt_count",nullable=false)
+    private int attemptCount;
+    @Column(name="lease_expires_at")
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
+    private LocalDateTime leaseExpiresAt;
+    @Column(name="next_attempt_at")
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
+    private LocalDateTime nextAttemptAt;
+
+    public int getAttemptCount(){return attemptCount;}
+    public void setAttemptCount(int value){attemptCount=value;}
+    public LocalDateTime getLeaseExpiresAt(){return leaseExpiresAt;}
+    public void setLeaseExpiresAt(LocalDateTime value){leaseExpiresAt=value;}
+    public LocalDateTime getNextAttemptAt(){return nextAttemptAt;}
+    public void setNextAttemptAt(LocalDateTime value){nextAttemptAt=value;}
+
     // PostgreSQL TIMESTAMP WITHOUT TIME ZONE хранит UTC без конвертации через часовой пояс JVM.
     @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
     @Column(name = "started_at")

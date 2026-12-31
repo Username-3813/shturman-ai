@@ -35,6 +35,8 @@ public record PointResponse(
         boolean requiredPlace,
         boolean visited,
         @Schema(description = "Интервал посещения сверялся с расписанием 2ГИС в момент планирования") boolean openingHoursChecked,
+        Instant openingHoursVerifiedAt,
+        String openingHoursStatus,
         boolean pinned,
         boolean manualTransport,
         String exposure, PriceResponse visitPrice, boolean visitBooked, boolean transportBooked, boolean fixedTime
@@ -70,7 +72,10 @@ public record PointResponse(
                 point.getUpdatedAt().toInstant(ZoneOffset.UTC),
                 point.getVersion(), point.getDgisId(),
                 point.getCatalogVerifiedAt() == null ? null : point.getCatalogVerifiedAt().toInstant(ZoneOffset.UTC),
-                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(), point.isPinned(), point.isManualTransport(), point.getExposure().name(), PriceResponse.from(point.getVisitPrice(),point.getCostSource(),point.getCurrency()), point.hasVisitBooking(), point.hasTransportBooking(), point.isFixedTime());
+                point.isRequiredPlace(), point.isVisited(), point.isOpeningHoursChecked(),
+                point.getOpeningHoursVerifiedAt()==null?null:point.getOpeningHoursVerifiedAt().toInstant(ZoneOffset.UTC),
+                ru.shturmanai.ai.OpeningWindowSnapshot.status(point,java.time.LocalDateTime.now(ZoneOffset.UTC)),
+                point.isPinned(), point.isManualTransport(), point.getExposure().name(), PriceResponse.from(point.getVisitPrice(),point.getCostSource(),point.getCurrency()), point.hasVisitBooking(), point.hasTransportBooking(), point.isFixedTime());
     }
 
     @Schema(description = "Переезд от предыдущей точки маршрута")

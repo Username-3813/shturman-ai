@@ -41,6 +41,13 @@ public class QueueGuard {
         }
     }
 
+    /** Recovery follows the same lock order as claim/admission and never overfills waiting slots. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasRecoverySlot(){
+        lockQueue();
+        return jobRepository.countByStatus(AiJobStatus.PENDING)<maxWaiting;
+    }
+
     /** Блокировка удерживается до фиксации перехода задачи в RUNNING. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean hasWorkerSlot() {

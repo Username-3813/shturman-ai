@@ -52,6 +52,12 @@ public class ProviderBudgetService {
                 || !Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)", Boolean.class, context.userId()))) {
             throw ProviderBudgetException.disabled();
         }
+        // Fence the current generation claim in the same transaction as the SENT journal entry.
+        if(context.jobId()!=null && context.claimAttempt()!=null && !Boolean.TRUE.equals(jdbc.query("""
+                SELECT id FROM ai_generation_jobs WHERE id=? AND status='RUNNING' AND attempt_count=?
+                  AND lease_expires_at>(clock_timestamp() AT TIME ZONE 'UTC') FOR UPDATE
+                """,(org.springframework.jdbc.core.ResultSetExtractor<Boolean>)rs->rs.next(),context.jobId(),context.claimAttempt())))
+            throw new ProviderBudgetException("STALE_GENERATION_CLAIM","Захват задачи генерации устарел",null);
         var category = risks.requireEligible(context.userId());
         if (category == AccountRiskService.Category.NEW) risks.checkNewRisk(context.userId());
         var tariff = policy.tariff(operation, inputBytes, outputTokens, model, endpoint);

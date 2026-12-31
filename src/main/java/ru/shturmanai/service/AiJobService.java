@@ -53,6 +53,10 @@ public class AiJobService {
     private final QuotaService quotaService;
     private final JsonMapper jsonMapper;
     private final PlannerProfileService plannerProfiles;
+    @Value("${app.generation.lease-seconds:120}")
+    private long leaseSeconds=120;
+    @Value("${app.generation.max-attempts:2}")
+    private int maxAttempts=2;
 
     public AiJobService(AiGenerationJobRepository jobRepository,
                         TripRepository tripRepository,
@@ -270,17 +274,21 @@ public class AiJobService {
         return jsonMapper.readValue(job.getWarnings(), new TypeReference<List<String>>() {});
     }
 
-    public record ClaimedJob(Long id, String payload, Long userId) { }
+    public record ClaimedJob(Long id, String payload, Long userId,int attempt) {
+        public ClaimedJob(Long id,String payload,Long userId){this(id,payload,userId,1);}
+    }
 
     /** Атомарный захват старейшей зафиксированной задачи, общий лимит для всех worker. */
     @Transactional
     public Optional<ClaimedJob> claimNext() {
         if (!queueGuard.hasWorkerSlot()) return Optional.empty();
-        var ref = jobRepository.findFirstByStatusOrderByCreatedAtAscIdAsc(AiJobStatus.PENDING).orElse(null);
+        var ref = jobRepository.findReady(AiJobStatus.PENDING,now(),org.springframework.data.domain.PageRequest.of(0,1))
+                .stream().findFirst().orElse(null);
         if (ref == null) return Optional.empty();
         Trip trip = tripRepository.findByIdForUpdate(ref.getTripId()).orElse(null);
         AiGenerationJob job = jobRepository.findByIdForUpdate(ref.getId()).orElse(null);
-        if (trip == null || job == null || job.getStatus() != AiJobStatus.PENDING) return Optional.empty();
+        if (trip == null || job == null || job.getStatus() != AiJobStatus.PENDING
+                || job.getNextAttemptAt()!=null && job.getNextAttemptAt().isAfter(now())) return Optional.empty();
         if (pendingExpired(job)) {
             finishFailed(job, trip, "QUEUE_TIMEOUT: превышено время ожидания задачи", null);
             return Optional.empty();
@@ -291,15 +299,18 @@ public class AiJobService {
             return Optional.empty();
         }
         job.setStatus(AiJobStatus.RUNNING);
-        job.setStartedAt(now());
+        if(job.getStartedAt()==null) job.setStartedAt(now());
+        job.setAttemptCount(job.getAttemptCount()+1);
+        job.setNextAttemptAt(null);job.setErrorMessage(null);
+        renewLease(job);
         // Резерв сохраняется до применения результата или завершения без результата.
-        return Optional.of(new ClaimedJob(job.getId(), job.getRequestPayload(), trip.getOwnerId()));
+        return Optional.of(new ClaimedJob(job.getId(), job.getRequestPayload(), trip.getOwnerId(),job.getAttemptCount()));
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public void requireCurrent(Long jobId) {
-        AiGenerationJob job = jobRepository.findById(jobId).orElse(null);
-        if (job == null || job.getStatus() != AiJobStatus.RUNNING) {
+        AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
+        if (job == null || job.getStatus() != AiJobStatus.RUNNING || !claimMatches(job)) {
             throw new RouteChangedException("JOB_NOT_RUNNING: задача больше не исполняется");
         }
         if (executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
@@ -308,6 +319,20 @@ public class AiJobService {
                 .filter(t -> java.util.Objects.equals(t.getVersion(), job.getExpectedRouteVersion())).isEmpty()) {
             throw new RouteChangedException("ROUTE_CHANGED: поездка изменилась во время генерации");
         }
+        renewLease(job);
+    }
+
+    /** Old execution tokens can neither save nor fail the replacement claim. */
+    public boolean claimMatches(AiGenerationJob job){
+        var context=ru.shturmanai.service.provider.ProviderCallContext.capture();
+        if(context.claimAttempt()==null) return true; // internal direct operations, not worker execution
+        return java.util.Objects.equals(context.jobId(),job.getId()) && context.claimAttempt()==job.getAttemptCount()
+                && job.getLeaseExpiresAt()!=null && job.getLeaseExpiresAt().isAfter(now());
+    }
+    private void renewLease(AiGenerationJob job){
+        var deadline=job.getStartedAt().plusSeconds(executionTimeoutSeconds);
+        var lease=now().plusSeconds(Math.max(30,Math.min(600,leaseSeconds)));
+        job.setLeaseExpiresAt(lease.isBefore(deadline)?lease:deadline);
     }
 
     @Transactional
@@ -319,13 +344,14 @@ public class AiJobService {
         if (tripId == null) return;
         Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
         AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
-        if (job == null || !ACTIVE.contains(job.getStatus())) return;
+        if (job == null || !ACTIVE.contains(job.getStatus()) || !claimMatches(job)) return;
         finishFailed(job, trip, message, rawResponse);
     }
 
     /** Кандидаты timeout могут устареть; состояние и срок проверяются повторно под блокировками. */
     @Transactional
     public boolean failExpired(Long jobId, Long tripId) {
+        boolean recoverySlot=queueGuard.hasRecoverySlot();
         Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
         AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
         if (job == null) return false;
@@ -334,8 +360,33 @@ public class AiJobService {
             return true;
         }
         if (job.getStatus() == AiJobStatus.RUNNING && executionExpired(job)) {
-            // Не отправляем запрос повторно: факт вызова поставщика пока не сверяется с журналом расходов.
             finishFailed(job, trip, "JOB_TIMEOUT: превышено время исполнения задачи", null);
+            return true;
+        }
+        if(job.getStatus()==AiJobStatus.RUNNING && job.getLeaseExpiresAt()!=null && !job.getLeaseExpiresAt().isAfter(now())){
+            // The journal is checked while holding the job row lock; provider begin uses the same lock.
+            // Any recorded call is enough to forbid replay, even when its result is known.
+            boolean sent=jobRepository.hasProviderUsage(jobId);
+            int allowed=Math.max(1,Math.min(3,maxAttempts));
+            if(sent || job.getAttemptCount()>=allowed){
+                finishFailed(job,trip,sent?"PROVIDER_CALL_ALREADY_SENT: автоматический повтор запрещён":"ATTEMPTS_EXHAUSTED: аренда истекла",null);
+                job.setStatus(AiJobStatus.DEAD);
+                return true;
+            }
+            if(!recoverySlot){
+                finishFailed(job,trip,"RECOVERY_QUEUE_FULL: безопасный повтор не помещается в очередь",null);
+                return true;
+            }
+            long backoff=(10L << Math.min(2,Math.max(0,job.getAttemptCount()-1)))
+                    + java.util.concurrent.ThreadLocalRandom.current().nextLong(6);
+            var next=now().plusSeconds(backoff);
+            if(!next.isBefore(job.getStartedAt().plusSeconds(executionTimeoutSeconds))){
+                finishFailed(job,trip,"JOB_TIMEOUT: недостаточно времени для безопасного повтора",null);
+                return true;
+            }
+            job.setStatus(AiJobStatus.PENDING);
+            job.setLeaseExpiresAt(null);job.setNextAttemptAt(next);
+            job.setErrorMessage("LEASE_RETRY: безопасный повтор до первого обращения к поставщику");
             return true;
         }
         return false;
@@ -348,6 +399,13 @@ public class AiJobService {
                 AiJobStatus.PENDING, time.minusSeconds(queueTimeoutSeconds)));
         result.addAll(jobRepository.findByStatusAndStartedAtLessThanEqual(
                 AiJobStatus.RUNNING, time.minusSeconds(executionTimeoutSeconds)));
+        var ids=result.stream().map(AiGenerationJobRepository.JobRef::getId).collect(java.util.stream.Collectors.toSet());
+        for(var ref:jobRepository.findByStatusAndStartedAtLessThanEqual(AiJobStatus.PENDING,time.minusSeconds(executionTimeoutSeconds)))
+            if(ids.add(ref.getId())) result.add(ref);
+        for(var ref:jobRepository.findByStatusAndLeaseExpiresAtLessThanEqual(AiJobStatus.RUNNING,time))
+            if(ids.add(ref.getId())) result.add(ref);
+        for(var ref:jobRepository.findByStatusAndStartedAtIsNull(AiJobStatus.RUNNING))
+            if(ids.add(ref.getId())) result.add(ref);
         return result;
     }
 
@@ -356,12 +414,13 @@ public class AiJobService {
     }
 
     private boolean pendingExpired(AiGenerationJob job) {
-        return !job.getCreatedAt().plusSeconds(queueTimeoutSeconds).isAfter(now());
+        return job.getStartedAt()==null?!job.getCreatedAt().plusSeconds(queueTimeoutSeconds).isAfter(now()):executionExpired(job);
     }
 
     private void finishFailed(AiGenerationJob job, Trip trip, String message, String rawResponse) {
         releaseResultReservation(job);
         job.setStatus(AiJobStatus.FAILED);
+        job.setLeaseExpiresAt(null);job.setNextAttemptAt(null);
         String reason = message == null ? "Ошибка генерации" : message;
         job.setErrorMessage(reason.length() > MAX_ERROR_LENGTH ? reason.substring(0, MAX_ERROR_LENGTH) : reason);
         if (rawResponse != null) job.setResponsePayload(rawResponse);
@@ -381,6 +440,7 @@ public class AiJobService {
     /** Применённый результат учитывается в периоде принятия, повтор не создаёт расход. */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void completeResultReservation(AiGenerationJob job) {
+        job.setLeaseExpiresAt(null);job.setNextAttemptAt(null);
         if (job.getReservedQuotaDay() == null) return;
         quotaService.completeFullGeneration(job.getReservedQuotaUserId(), job.getReservedQuotaDay());
         job.setReservedQuotaDay(null);

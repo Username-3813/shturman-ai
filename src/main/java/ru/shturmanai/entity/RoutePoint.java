@@ -86,8 +86,17 @@ public class RoutePoint {
     @Column(name = "opening_windows", columnDefinition = "TEXT")
     private String openingWindows;
 
+    @Column(name="opening_hours_verified_at")
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
+    private LocalDateTime openingHoursVerifiedAt;
+
     public String openingWindows() { return openingWindows; }
-    public void setOpeningWindows(String value) { openingWindows=value; }
+    public void setOpeningWindows(String value) {
+        openingWindows=value;
+        openingHoursVerifiedAt=value==null?null:catalogVerifiedAt;
+    }
+    public LocalDateTime getOpeningHoursVerifiedAt() {return openingHoursVerifiedAt;}
+    public void setOpeningHoursVerifiedAt(LocalDateTime value) {openingHoursVerifiedAt=value;}
 
     public boolean isFixedTime() { return fixedTime; }
     public void setFixedTime(boolean value) { fixedTime = value; }

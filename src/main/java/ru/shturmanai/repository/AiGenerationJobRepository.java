@@ -26,6 +26,16 @@ public interface AiGenerationJobRepository extends JpaRepository<AiGenerationJob
     Optional<JobRef> findFirstByStatusOrderByCreatedAtAscIdAsc(AiJobStatus status);
     List<JobRef> findByStatusAndCreatedAtLessThanEqual(AiJobStatus status, LocalDateTime threshold);
     List<JobRef> findByStatusAndStartedAtLessThanEqual(AiJobStatus status, LocalDateTime threshold);
+    List<JobRef> findByStatusAndLeaseExpiresAtLessThanEqual(AiJobStatus status,LocalDateTime threshold);
+    List<JobRef> findByStatusAndStartedAtIsNull(AiJobStatus status);
+
+    @Query("select j.id as id,j.tripId as tripId from AiGenerationJob j where j.status=:status " +
+            "and (j.nextAttemptAt is null or j.nextAttemptAt<=:now) order by j.createdAt,j.id")
+    List<JobRef> findReady(@Param("status") AiJobStatus status,@Param("now") LocalDateTime now,
+                           org.springframework.data.domain.Pageable pageable);
+
+    @Query(value="select exists(select 1 from provider_usage where job_id=:jobId)",nativeQuery=true)
+    boolean hasProviderUsage(@Param("jobId") Long jobId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select j from AiGenerationJob j where j.id = :id")

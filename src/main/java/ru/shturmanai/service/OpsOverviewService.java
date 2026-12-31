@@ -78,8 +78,8 @@ public class OpsOverviewService {
                 age(b,rs.getObject("oldest_pending",LocalDateTime.class)),age(b,rs.getObject("oldest_running",LocalDateTime.class)),
                 rs.getLong("overdue_pending"),rs.getLong("overdue_running"),queueTimeout,jobTimeout),
                 b.minusSeconds(queueTimeout),b.minusSeconds(jobTimeout));
-        var finished=group("SELECT status,count(*) FROM ai_generation_jobs WHERE status IN ('SUCCEEDED','PARTIAL','FAILED') AND finished_at>=? AND finished_at<? GROUP BY status",
-                new AiJobStatus[]{AiJobStatus.SUCCEEDED,AiJobStatus.PARTIAL,AiJobStatus.FAILED},a,b);
+        var finished=group("SELECT status,count(*) FROM ai_generation_jobs WHERE status IN ('SUCCEEDED','PARTIAL','FAILED','DEAD') AND finished_at>=? AND finished_at<? GROUP BY status",
+                new AiJobStatus[]{AiJobStatus.SUCCEEDED,AiJobStatus.PARTIAL,AiJobStatus.FAILED,AiJobStatus.DEAD},a,b);
         var modes=group("SELECT selection_mode,count(*) FROM ai_generation_jobs WHERE status IN ('SUCCEEDED','PARTIAL') AND selection_mode IS NOT NULL AND finished_at>=? AND finished_at<? GROUP BY selection_mode",
                 SelectionMode.values(),a,b);
         long created=count("SELECT count(*) FROM ai_generation_jobs WHERE created_at>=? AND created_at<?",a,b);
@@ -89,7 +89,7 @@ public class OpsOverviewService {
                        max(extract(epoch FROM finished_at-started_at)) FILTER(WHERE started_at IS NOT NULL AND finished_at>=started_at) max_execution,
                        count(*) FILTER(WHERE started_at IS NOT NULL AND started_at>=created_at) waits,
                        avg(extract(epoch FROM started_at-created_at)) FILTER(WHERE started_at IS NOT NULL AND started_at>=created_at) mean_wait
-                FROM ai_generation_jobs WHERE status IN ('SUCCEEDED','PARTIAL','FAILED') AND finished_at>=? AND finished_at<?
+                FROM ai_generation_jobs WHERE status IN ('SUCCEEDED','PARTIAL','FAILED','DEAD') AND finished_at>=? AND finished_at<?
                 """,(rs,n)->new Jobs(created,finished,modes,rs.getLong("executions"),
                 nullableDouble(rs,"mean_execution"),nullableDouble(rs,"max_execution"),rs.getLong("waits"),
                 nullableDouble(rs,"mean_wait")),a,b);

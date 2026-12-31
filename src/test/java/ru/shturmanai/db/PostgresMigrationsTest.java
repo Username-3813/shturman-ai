@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Интеграционная проверка миграций Flyway на настоящем PostgreSQL (НФТ-032, этап 1 ТЗ 5.0).
- * Все миграции V1…V41 должны накатываться с нуля, повторный запуск идемпотентен,
+ * Все миграции V1…V42 должны накатываться с нуля, повторный запуск идемпотентен,
  * схема содержит ожидаемые таблицы и ограничения.
  */
 class PostgresMigrationsTest {
@@ -75,7 +75,7 @@ class PostgresMigrationsTest {
                           (1,'ATTRACTION','Ручная',2,'USER',450,'MANUAL','RUB',NOW(),NOW())
                     """);
         }
-        assertEquals(15,flyway(schema).migrate().migrationsExecuted);
+        assertEquals(16,flyway(schema).migrate().migrationsExecuted);
         try(Connection c=postgres.getPostgresDatabase().getConnection();Statement st=c.createStatement()) {
             st.execute("SET search_path TO "+schema);
             try(ResultSet rs=st.executeQuery("SELECT p.cost_estimate IS NULL, p.visit_price_quality, l.visit_amount FROM route_points p JOIN legacy_route_prices l ON l.point_id=p.id WHERE p.order_index=1")) {
@@ -115,7 +115,7 @@ class PostgresMigrationsTest {
                           (1,NULL,'AI','Расход из старой истории',NOW())
                     """);
         }
-        assertEquals(14,flyway(schema).migrate().migrationsExecuted);
+        assertEquals(15,flyway(schema).migrate().migrationsExecuted);
         try(Connection c=postgres.getPostgresDatabase().getConnection();Statement st=c.createStatement()) {
             st.execute("SET search_path TO "+schema);
             try(ResultSet rs=st.executeQuery("SELECT amount,source,chat_expense_proposal_id IS NULL FROM expenses")) {
@@ -155,7 +155,7 @@ class PostgresMigrationsTest {
             st.execute("UPDATE trips SET version=version+1 WHERE id=2");
             st.execute("UPDATE trips SET city='Самара' WHERE id=3");
         }
-        assertEquals(9,flyway(schema).migrate().migrationsExecuted);
+        assertEquals(10,flyway(schema).migrate().migrationsExecuted);
         try(Connection c=postgres.getPostgresDatabase().getConnection();Statement st=c.createStatement()) {
             st.execute("SET search_path TO "+schema);
             try(ResultSet rs=st.executeQuery("SELECT source_trip_id,city_latitude,city_longitude,city_timezone FROM route_publications ORDER BY source_trip_id")) {
@@ -172,11 +172,56 @@ class PostgresMigrationsTest {
     }
 
     @Test
+    void v42UpgradeKeepsPreviousJobsAndOnlyBackfillsKnownOpeningSnapshots() throws Exception {
+        String schema="m_upgrade_v42";
+        Flyway.configure().dataSource(postgres.getPostgresDatabase()).schemas(schema).createSchemas(true)
+                .locations("classpath:db/migration").target(org.flywaydb.core.api.MigrationVersion.fromVersion("41"))
+                .load().migrate();
+        try(Connection c=postgres.getPostgresDatabase().getConnection();Statement st=c.createStatement()){
+            st.execute("SET search_path TO "+schema);
+            st.execute("INSERT INTO users(email,password_hash,full_name,created_at,updated_at) VALUES('v42@test.example','hash','Owner',NOW(),NOW())");
+            st.execute("""
+                    INSERT INTO trips(owner_id,title,city,city_latitude,city_longitude,city_timezone,start_date,end_date,
+                        budget,status,created_at,updated_at)
+                    VALUES(1,'Trip','Казань',55.79,49.10,'Europe/Moscow','2027-05-10','2027-05-11',
+                        10000,'DRAFT',NOW(),NOW())
+                    """);
+            st.execute("INSERT INTO day_plans(trip_id,day_number,date,created_at,updated_at) VALUES(1,1,'2027-05-10',NOW(),NOW())");
+            st.execute("""
+                    INSERT INTO route_points(day_plan_id,type,name,order_index,source,cost_source,currency,created_at,updated_at,
+                        dgis_id,latitude,longitude,start_time,end_time,catalog_verified_at,opening_hours_checked,opening_windows)
+                    VALUES(1,'ATTRACTION','known',1,'AI','ESTIMATE','RUB',NOW(),NOW(),'known-id',55.79,49.10,'09:00','10:00',TIMESTAMP '2026-12-01 09:00:00',true,'{"date":"2027-05-10","intervals":[]}'),
+                          (1,'ATTRACTION','unknown',2,'AI','ESTIMATE','RUB',NOW(),NOW(),'unknown-id',55.79,49.10,'11:00','12:00',TIMESTAMP '2026-12-01 09:00:00',false,NULL)
+                    """);
+            st.execute("""
+                    INSERT INTO ai_generation_jobs(trip_id,status,request_payload,started_at,created_at)
+                    VALUES(1,'RUNNING','old-payload',TIMESTAMP '2026-12-01 10:00:00',TIMESTAMP '2026-12-01 09:59:00'),
+                          (1,'SUCCEEDED','old-done',TIMESTAMP '2026-11-01 10:00:00',TIMESTAMP '2026-11-01 09:59:00')
+                    """);
+        }
+        assertEquals(1,flyway(schema).migrate().migrationsExecuted);
+        try(Connection c=postgres.getPostgresDatabase().getConnection();Statement st=c.createStatement()){
+            st.execute("SET search_path TO "+schema);
+            try(ResultSet rs=st.executeQuery("SELECT name,opening_hours_verified_at=catalog_verified_at,opening_hours_verified_at IS NULL FROM route_points ORDER BY order_index")){
+                assertTrue(rs.next());assertEquals("known",rs.getString(1));assertTrue(rs.getBoolean(2));
+                assertTrue(rs.next());assertEquals("unknown",rs.getString(1));assertTrue(rs.getBoolean(3));
+            }
+            try(ResultSet rs=st.executeQuery("SELECT status,attempt_count,request_payload,lease_expires_at FROM ai_generation_jobs ORDER BY id")){
+                assertTrue(rs.next());assertEquals("RUNNING",rs.getString(1));assertEquals(1,rs.getInt(2));
+                assertEquals("old-payload",rs.getString(3));assertEquals(java.time.LocalDateTime.of(2026,12,1,10,10),
+                        rs.getObject(4,java.time.LocalDateTime.class));
+                assertTrue(rs.next());assertEquals("SUCCEEDED",rs.getString(1));assertEquals(1,rs.getInt(2));
+                assertEquals("old-done",rs.getString(3));assertNull(rs.getObject(4));
+            }
+        }
+    }
+
+    @Test
     void allMigrationsApplyOnFreshDatabase() {
         Flyway flyway = flyway("m_test_fresh");
         var result = flyway.migrate();
-        assertEquals(41, result.migrationsExecuted,
-                "Все 41 миграция должна примениться на чистой базе (V1…V41)");
+        assertEquals(42, result.migrationsExecuted,
+                "Все 42 миграции должны примениться на чистой базе (V1…V42)");
 
         // Повторный запуск ничего не применяет (идемпотентность применения)
         var rerun = flyway.migrate();
@@ -288,7 +333,7 @@ class PostgresMigrationsTest {
                     VALUES (1,repeat('a',64),NOW()+interval '1 day',NOW(),gen_random_uuid(),NOW()+interval '2 days')
                     """);
         }
-        assertEquals(21, flyway(schema).migrate().migrationsExecuted);
+        assertEquals(22, flyway(schema).migrate().migrationsExecuted);
         try (Connection c = postgres.getPostgresDatabase().getConnection(); Statement st = c.createStatement()) {
             st.execute("SET search_path TO " + schema);
             try (ResultSet rs = st.executeQuery("SELECT revoked FROM refresh_tokens WHERE user_id=1")) {

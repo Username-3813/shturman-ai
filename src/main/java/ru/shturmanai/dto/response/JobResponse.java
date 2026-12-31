@@ -12,7 +12,7 @@ import java.util.List;
 public record JobResponse(
         Long jobId,
         Long tripId,
-        @Schema(description = "PENDING, RUNNING, SUCCEEDED, PARTIAL или FAILED") String status,
+        @Schema(description = "PENDING, RUNNING, SUCCEEDED, PARTIAL, FAILED или DEAD") String status,
         @Schema(description = "Проблемы или причина неудачи") String errorMessage,
         @Schema(description = "Предупреждения о маршруте") List<String> warnings,
         @Schema(description = "Тип задачи: FULL или PARTIAL") String jobType,
@@ -20,7 +20,9 @@ public record JobResponse(
         Instant createdAt,
         Instant startedAt,
         Instant finishedAt,
-        Long plannerProfileVersion
+        Long plannerProfileVersion,
+        int attemptCount,
+        Instant nextAttemptAt
 ) {
     public static JobResponse from(AiGenerationJob job, List<String> warnings) {
         return new JobResponse(
@@ -33,7 +35,7 @@ public record JobResponse(
                 job.getSelectionMode() == null ? null : job.getSelectionMode().name(),
                 toInstant(job.getCreatedAt()),
                 toInstant(job.getStartedAt()),
-                toInstant(job.getFinishedAt()), job.getPlannerProfileVersion());
+                toInstant(job.getFinishedAt()), job.getPlannerProfileVersion(),job.getAttemptCount(),toInstant(job.getNextAttemptAt()));
     }
 
     private static Instant toInstant(LocalDateTime value) {

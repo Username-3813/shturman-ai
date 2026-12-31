@@ -23,7 +23,7 @@ const PACES = {
     INTENSE: 'Насыщенный (7–10 основных мест в день)',
     INDIVIDUAL: 'Индивидуальный (задаёшь сам)'
 };
-const JOB_FINAL = ['SUCCEEDED', 'PARTIAL', 'FAILED'];
+const JOB_FINAL = ['SUCCEEDED', 'PARTIAL', 'FAILED', 'DEAD'];
 let pollToken = 0;
 
 function errorPage(message) {
@@ -42,6 +42,13 @@ async function loadData(ctx) {
     ctx.budget = budget;
     ctx.owner = trip.myRole === 'OWNER';
     ctx.editable = ctx.owner && EDITABLE.includes(trip.status);
+    ctx.openingHours = null;
+    if (ctx.editable && itinerary.days.length) {
+        try {
+            // Local-only proposal. Opening the page never spends provider quota.
+            ctx.openingHours = await get(base + '/opening-hours');
+        } catch (e) { /* itinerary remains available */ }
+    }
 }
 
 function actionButton(act, icon, text, cls) {
@@ -70,6 +77,8 @@ function renderHead(ctx) {
     }
     if (ctx.editable) {
         primary.push(actionButton('places', 'fa-solid fa-magnifying-glass-location', 'Места 2ГИС', CLS.ghost));
+        if (ctx.openingHours?.points?.length)
+            primary.push(actionButton('opening-hours', 'fa-regular fa-clock', 'Проверить часы работы', CLS.ghost));
     }
     if (ctx.owner) menu.push(menuItem('export', 'fa-solid fa-file-pdf', 'Экспорт в PDF'));
     menu.push(menuItem('ics', 'fa-regular fa-calendar-plus', 'Календарь (.ics)'));
@@ -120,7 +129,7 @@ function jobBanner(job) {
     const lines = (text) => String(text || '').split('; ').filter(Boolean)
         .map((line) => `<li>${esc(line)}</li>`).join('');
     const dismiss = '<button data-act="dismiss-job" class="text-sm underline">Скрыть</button>';
-    if (job.status === 'FAILED') {
+    if (job.status === 'FAILED' || job.status === 'DEAD') {
         return `<div class="mb-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
             <div class="mb-1 flex items-center justify-between font-semibold">
                 <span><i class="fa-solid fa-circle-xmark"></i> Не удалось составить маршрут</span>${dismiss}</div>
@@ -559,6 +568,25 @@ export async function render(container, params) {
                 case 'places':
                     openPlaceSearch(ctx);
                     break;
+                case 'opening-hours': {
+                    const proposal = ctx.openingHours;
+                    const chosen = (proposal?.points || []).slice(0, proposal?.maxPoints || 6);
+                    if (!chosen.length) break;
+                    if (!await confirmDialog('Уточнить часы работы: ' + chosen.map(p => p.name).join(', ')
+                        + '? Будут использованы запросы 2ГИС (до ' + chosen.length + '). Посещения и брони не изменятся.',
+                        {confirmText: 'Проверить'})) break;
+                    setBusy(button, true);
+                    try {
+                        const result = await post('/api/v1/trips/' + ctx.id + '/opening-hours/refresh',
+                            {expectedRouteVersion: proposal.routeVersion, pointIds: chosen.map(p => p.pointId), confirm: true});
+                        const stale = result.points.filter(p => p.status.startsWith('DATA_STALE')).length;
+                        const mismatch = result.points.filter(p => p.status === 'WORKING_HOURS_MISMATCH').length;
+                        toast('Часы проверены. Несовпадений: ' + mismatch + '. Не обновлено: ' + stale + '.',
+                            stale || mismatch ? 'warning' : 'success');
+                        await ctx.refresh();
+                    } finally {setBusy(button, false);}
+                    break;
+                }
                 case 'share':
                     openShareModal(ctx);
                     break;                

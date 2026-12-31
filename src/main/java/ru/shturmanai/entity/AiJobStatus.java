@@ -5,5 +5,6 @@ public enum AiJobStatus {
     RUNNING,
     SUCCEEDED,
     PARTIAL,
-    FAILED
+    FAILED,
+    DEAD
 }

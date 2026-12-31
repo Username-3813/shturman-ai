@@ -6,7 +6,8 @@ import ru.shturmanai.security.AuthUser;
 import java.util.function.Supplier;
 
 /** Явный контекст расходов для worker и асинхронных обращений. Не наследуется неявно между потоками. */
-public record ProviderCallContext(Long userId, Long jobId) {
+public record ProviderCallContext(Long userId, Long jobId,Integer claimAttempt) {
+    public ProviderCallContext(Long userId,Long jobId){this(userId,jobId,null);}
     private static final ThreadLocal<ProviderCallContext> CURRENT = new ThreadLocal<>();
 
     public static ProviderCallContext capture() {

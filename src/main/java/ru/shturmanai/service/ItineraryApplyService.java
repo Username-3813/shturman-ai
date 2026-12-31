@@ -106,7 +106,7 @@ public class ItineraryApplyService {
         // Порядок блокировок совпадает с claimNext/failExpired: сначала поездка, затем задача.
         Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
         AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
-        if (trip == null || job == null || job.getStatus() != AiJobStatus.RUNNING) return;
+        if (trip == null || job == null || job.getStatus() != AiJobStatus.RUNNING || !jobService.claimMatches(job)) return;
         if (jobService.executionExpired(job)) { fail(job, trip, "JOB_TIMEOUT: истёк срок исполнения"); return; }
 
         job.setResponsePayload(rawResponse);
@@ -300,7 +300,7 @@ public class ItineraryApplyService {
         if (tripId == null) return;
         Trip trip = tripRepository.findByIdForUpdate(tripId).orElse(null);
         AiGenerationJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
-        if (trip == null || job == null || job.getStatus() != AiJobStatus.RUNNING) return;
+        if (trip == null || job == null || job.getStatus() != AiJobStatus.RUNNING || !jobService.claimMatches(job)) return;
         switchService.requireEnabled(ServiceSwitch.Service.GENERATION);
         if (jobService.executionExpired(job)) { fail(job, trip, "JOB_TIMEOUT: истёк срок исполнения"); return; }
         if (!trip.getStatus().isRouteEditable()
@@ -434,6 +434,7 @@ public class ItineraryApplyService {
         job.setSelectionMode(mode);
         job.setWarnings(jsonMapper.writeValueAsString(warnings));
         job.setStatus(skipped > 0 ? AiJobStatus.PARTIAL : AiJobStatus.SUCCEEDED);
+        job.setLeaseExpiresAt(null);job.setNextAttemptAt(null);
         job.setErrorMessage(skipped > 0 ? "Не все выбранные дни получили безопасные замены" : null);
         job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
     }
@@ -461,6 +462,7 @@ public class ItineraryApplyService {
     private void fail(AiGenerationJob job, Trip trip, String message) {
         jobService.releaseResultReservation(job);
         job.setStatus(AiJobStatus.FAILED);
+        job.setLeaseExpiresAt(null);job.setNextAttemptAt(null);
         job.setErrorMessage(truncate(message));
         job.setFinishedAt(LocalDateTime.now(ZoneOffset.UTC));
         if (job.getJobType() == ru.shturmanai.entity.JobType.FULL && trip.getStatus() == TripStatus.PLANNING) trip.setStatus(TripStatus.DRAFT);

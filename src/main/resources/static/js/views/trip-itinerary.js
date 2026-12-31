@@ -221,6 +221,9 @@ function pointCard(point, day, showPhotos) {
                 ${point.source === 'EXTERNAL' ? '<span class="text-sky-500" title="Добавлено из поиска 2ГИС"><i class="fa-solid fa-location-dot"></i> 2ГИС</span>' : ''}
             </div>
             <div class="font-semibold leading-snug">${esc(point.name)}</div>
+            ${point.openingHoursStatus === 'WORKING_HOURS_MISMATCH' ? '<p class="mt-1 text-sm font-medium text-rose-700">Часы работы не совпадают с посещением. Проверь расписание.</p>' : ''}
+            ${point.openingHoursStatus === 'DATA_STALE' ? `<p class="mt-1 text-xs text-amber-700">График устарел${point.openingHoursVerifiedAt ? ': ' + esc(point.openingHoursVerifiedAt.slice(0, 10)) : ''}</p>` : ''}
+            ${point.dgisId && point.openingHoursStatus === 'OPENING_HOURS_UNKNOWN' ? '<p class="mt-1 text-xs text-slate-500">Часы работы неизвестны</p>' : ''}
             ${point.address ? `<div class="text-sm text-slate-500"><i class="fa-solid fa-location-dot text-slate-400"></i> ${esc(point.address)}</div>` : ''}
             ${point.description ? `<p class="mt-1 text-sm text-slate-600">${esc(point.description)}</p>` : ''}
             <div class="mt-1 flex items-center gap-3">

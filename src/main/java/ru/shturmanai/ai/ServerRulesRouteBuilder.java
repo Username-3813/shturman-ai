@@ -48,6 +48,11 @@ public class ServerRulesRouteBuilder {
     private static final double CITY_SPEED_KMH = 20.0;
     private static final double DETOUR_COEFF = 1.3;
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private final TravelTimeResolver travelTimes;
+
+    /** Live navigation remains disabled until provider licensing, tariff and contract gates are closed. */
+    public ServerRulesRouteBuilder() {this(TravelTimeResolver.disabled());}
+    public ServerRulesRouteBuilder(TravelTimeResolver travelTimes) {this.travelTimes=java.util.Objects.requireNonNull(travelTimes);}
 
     /** Внутренний кандидат с рассчитанным весом. */
     public record ScoredPlace(CatalogPlace place, double score, int interestMatches) {
@@ -97,13 +102,14 @@ public class ServerRulesRouteBuilder {
         if (mode == SelectionMode.SERVER_RULES)
             warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети");
         warnings.add("COST_UNKNOWN: цены посещений и переездов не подтверждены");
-        warnings.add("TIME_ESTIMATED: длительность и время переездов оценены, точные транспортные маршруты не проверены");
+        warnings.add("TIME_ESTIMATED: длительности посещений оценены; непроверенное время переезда помечено ESTIMATE, геометрия пути не подтверждена");
 
         if (request.constraints().dailyPlanning()!=null) request.constraints().dailyPlanning().validateChildren(request.childrenCount());
         if (request.constraints().logistics()!=null || request.constraints().dailyPlanning()!=null) {
             request.constraints().validateWindow(request.startDate(),request.endDate());
             if(request.constraints().logistics()!=null) warnings.add("BOUNDARY_COST_UNKNOWN: стоимость граничных переездов не рассчитана");
         }
+        var matrix=travelTimes.session();
         for (int dayIndex = 0; dayIndex < days; dayIndex++) {
             LocalDate date = request.startDate().plusDays(dayIndex);
             if (request.constraints().isRestDay(date)) {
@@ -122,7 +128,7 @@ public class ServerRulesRouteBuilder {
                     ? Math.min(policy.maxPointsPerDay(), Math.max(required.size(),
                     (int) Math.ceil((double) pool.size() / request.constraints().activeDays(date,request.endDate()))))
                     : Math.min(policy.maxPointsPerDay(), dayPool.size());
-            List<PlannedPoint> planned = planDay(dayPool, policy, request, target, date, required);
+            List<PlannedPoint> planned = planDay(dayPool, policy, request, target, date, required,matrix,warnings);
             if(request.constraints().dailyPlanning()!=null) {
                 var schedule=agenda(request,date,planned);
                 if(!schedule.feasible()) throw new AiResponseException("FAMILY_WINDOW_CONFLICT");
@@ -130,6 +136,8 @@ public class ServerRulesRouteBuilder {
             }
             for (PlannedPoint point : planned) {
                 required.remove(point.place().externalId());
+                if(point.transport().mode()!=null && point.transport().estimate() && !warnings.contains("NAVIGATION_ESTIMATE: время части переездов оценено"))
+                    warnings.add("NAVIGATION_ESTIMATE: время части переездов оценено");
                 if (!CatalogOpeningHours.known(point.place().openingHours(), date))
                     warnings.add("OPENING_HOURS_UNKNOWN: " + date + ", " + point.place().externalId());
             }
@@ -278,7 +286,8 @@ public class ServerRulesRouteBuilder {
 
     /** Время считаем в минутах от полуночи: переход через полночь невозможен. */
     private List<PlannedPoint> planDay(List<CatalogPlace> pool, PacePolicy policy,
-                                       RouteGenerationRequest request, int target, LocalDate date, java.util.Set<String> required) {
+                                       RouteGenerationRequest request, int target, LocalDate date, java.util.Set<String> required,
+                                       TravelTimeResolver.Session matrix,List<String> warnings) {
         List<PlannedPoint> result = new ArrayList<>();
         int cursor = request.constraints().start(date, request.startDate());
         int dayEnd = request.constraints().end(date, request.endDate());
@@ -309,8 +318,22 @@ public class ServerRulesRouteBuilder {
                     .thenComparing(p->!upcomingMeal || !"FOOD".equals(typeOf(p.place()))));
             for (ScoredPlace candidate : ordered) {
                 double distance = haversineKm(prevLat, prevLon, candidate.place().latitude(), candidate.place().longitude());
-                TransportEstimate transport = result.isEmpty() && origin==null
-                        ? new TransportEstimate(null,0,true) : preferredTransport(distance, prefs);
+                TransportEstimate transport;
+                if(result.isEmpty() && origin==null) transport=new TransportEstimate(null,0,true);
+                else {
+                    var estimate=preferredTransport(distance,prefs);
+                    // Explicit no-route is not converted into a fictitious straight-line route.
+                    var pair=new TravelTimeResolver.Pair(prevLat,prevLon,candidate.place().latitude(),candidate.place().longitude(),estimate.mode());
+                    var state=matrix.lookup(pair).state();
+                    transport=matrix.resolve(pair,estimate);
+                    if(transport==null){
+                        String warning=state==TravelTimeResolver.State.NO_ROUTE
+                                ?"NAVIGATION_NO_ROUTE: "+date+", "+candidate.place().externalId()
+                                :"NAVIGATION_LIMIT: "+date;
+                        if(!warnings.contains(warning)) warnings.add(warning);
+                        continue;
+                    }
+                }
                 if (transport.minutes() > policy.maxTransferMinutes()
                         || (family!=null && "WALK".equals(transport.mode()) && transport.minutes()>family.maxContinuousWalkMinutes())) continue;
                 double walkKm = "WALK".equals(transport.mode()) ? distance * DETOUR_COEFF : 0;
@@ -487,7 +510,8 @@ public class ServerRulesRouteBuilder {
                 TransportEstimate t = point.transport();
                 sb.append(",\"transportFromPrevious\":{\"mode\":\"").append(t.mode())
                         .append("\",\"minutes\":").append(t.minutes())
-                        .append(",\"cost\":null,\"note\":\"оценка по расстоянию (ESTIMATE)\"}");
+                        .append(",\"cost\":null,\"note\":").append(quote(t.estimate()
+                                ?"оценка по расстоянию (ESTIMATE)":"время подтверждено матрицей (MATRIX)")).append('}');
             }
             sb.append('}'); // закрываем объект точки
         }

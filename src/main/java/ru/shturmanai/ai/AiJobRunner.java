@@ -84,7 +84,7 @@ public class AiJobRunner {
         if (!switchService.isEnabled(ServiceSwitch.Service.GENERATION)) return;
         var claim = jobService.claimNext().orElse(null);
         if (claim == null) return;
-        new ProviderCallContext(claim.userId(), claim.id()).run(() -> processClaim(claim));
+        new ProviderCallContext(claim.userId(), claim.id(),claim.attempt()).run(() -> processClaim(claim));
     }
 
     private void processClaim(AiJobService.ClaimedJob claim) {
