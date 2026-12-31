@@ -23,8 +23,9 @@ function legTotals(points) {
             legs++;
             minutes += Number(leg.minutes || 0);
             if (leg.cost == null) missing++;
-            else if ((leg.price ? leg.price.unit === 'PER_GROUP' : ['CAR', 'TAXI'].includes(leg.mode))) groupCost += Number(leg.cost);
-            else cost += Number(leg.cost);
+            else if (leg.price?.unit === 'PER_GROUP') groupCost += Number(leg.cost);
+            else if (leg.price?.unit === 'PER_PERSON') cost += Number(leg.cost);
+            else missing++;
         }
     });
     return {minutes, cost, groupCost, legs, missing};
@@ -46,7 +47,7 @@ function transportStrip(point, ctx, index) {
         const parts = [mode.label];
         if (leg.minutes) parts.push(leg.minutes + ' мин');
         if (leg.cost == null) parts.push('Цена неизвестна');
-        else parts.push(formatMoney(leg.cost) + ((leg.price ? leg.price.unit === 'PER_GROUP' : ['TAXI', 'CAR'].includes(leg.mode)) ? ' за группу' : ' / чел.'));
+        else parts.push(formatMoney(leg.cost) + (leg.price?.unit === 'PER_GROUP' ? ' за группу' : leg.price?.unit === 'PER_PERSON' ? ' / чел.' : ' (единица не указана)') + priceQualifier(leg.price));
         return `
     <div class="flex items-center gap-2 border-b border-dashed border-slate-200 bg-slate-50/70 px-5 py-2 text-xs text-slate-500">
         <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-brand-600 shadow-sm">
@@ -200,13 +201,22 @@ async function editorError(ctx, err, form, button) {
     }
 }
 
+function priceQualifier(price) {
+    if (!price) return ' (источник не указан)';
+    if (price.quality === 'UNKNOWN') return ' (не подтверждено)';
+    if (price.source === 'MANUAL') return price.quality === 'APPROXIMATE' ? ' (ручная оценка)' : ' (введено вручную)';
+    if (price.quality === 'APPROXIMATE' || price.source === 'ESTIMATE') return ' (оценка)';
+    return price.quality === 'CONFIRMED' && price.source ? ' (подтверждено)' : ' (источник не указан)';
+}
+
 function pointCard(point, day, showPhotos) {
     const type = POINT_TYPES[point.type] || POINT_TYPES.CUSTOM;
     let time = 'Без времени';
     if (point.startTime) time = point.endTime ? `${point.startTime} - ${point.endTime}` : point.startTime;
     const cost = Number(point.costEstimate);
-    let costText = point.costEstimate == null ? 'Цена неизвестна' : `${formatMoney(cost)} ${point.visitPrice?.unit === 'PER_GROUP' ? 'за группу' : 'за взрослого'}`;
-    if (point.visitPrice?.quality === 'APPROXIMATE' && point.costEstimate != null) costText += ' (оценка)';
+    let costText = point.costEstimate == null ? 'Цена неизвестна' : `${formatMoney(cost)} ${point.visitPrice?.unit === 'PER_GROUP' ? 'за группу' : point.visitPrice?.unit === 'PER_PERSON' ? 'за взрослого' : '(единица не указана)'}`;
+    if (point.costEstimate != null) costText += priceQualifier(point.visitPrice);
+    const flags = [[point.requiredPlace,'Обязательное'],[point.pinned,'Закреплено'],[point.visited,'Посещено'],[point.fixedTime,'Время закреплено'],[point.visitBooked,'Бронь посещения'],[point.transportBooked,'Бронь переезда'],[point.manualTransport,'Ручной переезд']].filter(([on])=>on).map(([,label])=>`<span class="rounded-full bg-slate-100 px-2 py-1 text-xs">${esc(label)}</span>`).join('');
 
     return `
     <div class="flex gap-3 p-4 pb-2">
@@ -218,9 +228,12 @@ function pointCard(point, day, showPhotos) {
                 <span class="font-semibold text-slate-700">${esc(time)}</span>
                 <span>${esc(type.label)}</span>
                 ${point.source === 'AI' ? '<span class="text-fuchsia-500"><i class="fa-solid fa-wand-magic-sparkles"></i> AI</span>' : ''}
-                ${point.source === 'EXTERNAL' ? '<span class="text-sky-500" title="Добавлено из поиска 2ГИС"><i class="fa-solid fa-location-dot"></i> 2ГИС</span>' : ''}
+                ${point.dgisId && point.catalogVerifiedAt ? '<span class="text-sky-600"><i class="fa-solid fa-location-dot"></i> ID 2ГИС подтверждён</span>' : '<span>Нет подтверждённого ID 2ГИС</span>'}
             </div>
             <div class="font-semibold leading-snug">${esc(point.name)}</div>
+            ${flags ? `<div class="mt-1 flex flex-wrap gap-1">${flags}</div>` : ''}
+            ${point.visitPrice?.unit === 'PER_PERSON' && point.visitPrice.childRate == null && !(point.visitPrice.ageRates || []).length && point.costEstimate != null ? '<p class="text-xs text-slate-500">Детский тариф неизвестен</p>' : ''}
+            ${point.openingHoursStatus === 'VERIFIED' ? '<p class="mt-1 text-xs text-emerald-700">Часы работы совпадают с посещением</p>' : ''}
             ${point.openingHoursStatus === 'WORKING_HOURS_MISMATCH' ? '<p class="mt-1 text-sm font-medium text-rose-700">Часы работы не совпадают с посещением. Проверь расписание.</p>' : ''}
             ${point.openingHoursStatus === 'DATA_STALE' ? `<p class="mt-1 text-xs text-amber-700">График устарел${point.openingHoursVerifiedAt ? ': ' + esc(point.openingHoursVerifiedAt.slice(0, 10)) : ''}</p>` : ''}
             ${point.dgisId && point.openingHoursStatus === 'OPENING_HOURS_UNKNOWN' ? '<p class="mt-1 text-xs text-slate-500">Часы работы неизвестны</p>' : ''}
@@ -307,8 +320,8 @@ function tripTransportSummary(days) {
 
 function daySection(day, ctx, showPhotos) {
     const pointsHtml = day.points.length
-        ? day.points.map((p, index) => transportStrip(p, ctx, index) + pointCard(p, day, showPhotos)).join('')
-        : '<div class="p-5 text-sm text-slate-500">В этот день пока нет точек.</div>';
+        ? day.points.map((p, index) => transportStrip(p, ctx, index) + pointCard(p, day, showPhotos && !!p.dgisId && !!p.catalogVerifiedAt)).join('')
+        : day.restDay ? '<div class="p-5 text-sm text-slate-500">День отдыха, посещения не запланированы.</div>' : '<div class="p-5 text-sm text-slate-500">В этот день нет запланированных посещений.</div>';
     return `
     <section class="${CLS.card} overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-brand-600 to-fuchsia-500 px-5 py-3 text-white">

@@ -107,7 +107,7 @@ public class AiJobService {
         if (regenerate && request.expectedRouteVersion() == null) {
             throw new BadRequestException("Для повторной генерации требуется expectedRouteVersion");
         }
-        if (regenerate
+        if (request != null && request.expectedRouteVersion() != null
                 && !request.expectedRouteVersion().equals(trip.getVersion())) {
             throw new RouteChangedException(
                     "Версия маршрута изменилась (ожидалась " + request.expectedRouteVersion()
@@ -267,6 +267,14 @@ public class AiJobService {
         tripRepository.findById(job.getTripId()).filter(t -> t.getOwnerId().equals(userId))
                 .orElseThrow(() -> new NotFoundException("Задача не найдена"));
         return job;
+    }
+
+    /** Local read only; owners can recover a generation after reloading or switching tabs. */
+    @Transactional(readOnly = true)
+    public Optional<AiGenerationJob> latestOwned(Long userId, Long tripId) {
+        tripRepository.findById(tripId).filter(t -> t.getOwnerId().equals(userId))
+                .orElseThrow(() -> new NotFoundException("Поездка не найдена"));
+        return jobRepository.findFirstByTripIdOrderByIdDesc(tripId);
     }
 
     public List<String> warningsOf(AiGenerationJob job) {

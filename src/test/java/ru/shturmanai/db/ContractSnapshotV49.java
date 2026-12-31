@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ContractSnapshotV49 {
     private static final JsonMapper JSON=JsonMapper.builder().build();
     private static final Set<String> VERBS=Set.of("get","post","put","patch","delete","head","options","trace");
-    private static final Path API=Path.of("docs/api/openapi-v49.json");
+    private static final Path API=Path.of("docs/api/openapi-v51.json");
     private static final Path DB=Path.of("docs/database/physical-schema-v42.md");
     private static final Path ER=Path.of("docs/database/relationships-v42.md");
     private ContractSnapshotV49(){}
@@ -27,6 +27,7 @@ final class ContractSnapshotV49 {
         assertTrue(paths.size()>40,"API snapshot cannot be empty/truncated");
         assertTrue(map(paths.get("/api/v1/trips")).containsKey("get"));
         assertTrue(map(paths.get("/api/v1/trips/{tripId}/opening-hours/refresh")).containsKey("post"));
+        assertTrue(map(paths.get("/api/v1/trips/{tripId}/itinerary/jobs/latest")).containsKey("get"));
         var refresh=map(map(paths.get("/api/v1/auth/refresh")).get("post"));
         assertTrue(refresh.get("security").toString().contains("csrfHeader"));
         assertTrue(refresh.get("security").toString().contains("refreshCookie"));

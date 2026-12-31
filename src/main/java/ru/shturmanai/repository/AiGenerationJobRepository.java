@@ -16,6 +16,7 @@ import java.util.Optional;
 public interface AiGenerationJobRepository extends JpaRepository<AiGenerationJob, Long> {
     boolean existsByTripIdAndStatusIn(Long tripId, Collection<AiJobStatus> statuses);
     Optional<AiGenerationJob> findFirstByTripIdAndStatusInOrderByIdDesc(Long tripId, Collection<AiJobStatus> statuses);
+    Optional<AiGenerationJob> findFirstByTripIdOrderByIdDesc(Long tripId);
     long countByStatus(AiJobStatus status);
 
     interface JobRef {

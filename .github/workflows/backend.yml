@@ -27,8 +27,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Frontend preparation workflow tests
-        run: node --test tests/frontend/preparation-session.test.mjs
+      - name: Frontend preparation and generation workflow tests
+        run: node --test tests/frontend/preparation-session.test.mjs tests/frontend/generation-session.test.mjs
       - name: Java and PostgreSQL integration tests
         run: bash ./mvnw -B -ntp clean verify
       - name: Validate operations scripts

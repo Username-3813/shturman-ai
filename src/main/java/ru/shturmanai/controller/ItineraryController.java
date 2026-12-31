@@ -72,6 +72,19 @@ public class ItineraryController {
                 .body(itineraryService.startPartialRebuild(authUser.id(), tripId, request, idempotencyKey));
     }
 
+    @GetMapping("/trips/{tripId}/itinerary/jobs/latest")
+    @Operation(summary = "Последняя задача поездки", description = "Только владелец, без вызовов провайдера; 204, если задач ещё нет")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Последняя задача"),
+            @ApiResponse(responseCode = "204", description = "Задач ещё нет"),
+            @ApiResponse(responseCode = "404", description = "Поездка не найдена")})
+    public ResponseEntity<JobResponse> latestJob(@Parameter(hidden = true) @AuthenticationPrincipal AuthUser authUser,
+                                                  @PathVariable Long tripId) {
+        return aiJobService.latestOwned(authUser.id(), tripId)
+                .map(job -> ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                        .body(JobResponse.from(job, aiJobService.warningsOf(job))))
+                .orElseGet(() -> ResponseEntity.noContent().cacheControl(org.springframework.http.CacheControl.noStore()).build());
+    }
+
     @GetMapping("/itinerary/jobs/{jobId}")
     @Operation(summary = "Состояние задачи генерации",
             description = "Доступно только владельцу поездки. Чужая задача возвращает 404")

@@ -2367,6 +2367,32 @@ class GenerationQueueIntegrationTest {
     }
 
     @Test
+    void latestGenerationJobIsOwnerOnlyAndReadOnlyV51() throws Exception {
+        long owner=account(), stranger=account(), trip=trip(owner);
+        var auth=app.getBean(AuthService.class);
+        String ownerJwt=auth.login(new LoginRequest(email(owner),"OldPass123")).accessToken();
+        String strangerJwt=auth.login(new LoginRequest(email(stranger),"OldPass123")).accessToken();
+        String path="/api/v1/trips/"+trip+"/itinerary/jobs/latest";
+        try(var client=HttpClient.newHttpClient()) {
+            assertEquals(401,http(client,"GET",path,null,null,null,null).statusCode());
+            assertEquals(404,http(client,"GET",path,null,null,null,strangerJwt).statusCode());
+            assertEquals(204,http(client,"GET",path,null,null,null,ownerJwt).statusCode());
+            long version=jdbc.queryForObject("SELECT version FROM trips WHERE id=?",Long.class,trip);
+            assertThrows(RouteChangedException.class,()->itinerary.startGeneration(owner,trip,new GenerateItineraryRequest(false,version+1,null),key()));
+            assertEquals(0,attempts(owner));
+            var job=enqueue(owner,trip,key());
+            var response=http(client,"GET",path,null,null,null,ownerJwt);
+            assertEquals(200,response.statusCode());
+            assertEquals(job.jobId(),json(response.body()).get("jobId").asLong());
+            assertEquals("PENDING",json(response.body()).get("status").asText());
+            assertEquals(1,attempts(owner));
+            assertEquals(1L,jdbc.queryForObject("SELECT count(*) FROM ai_generation_jobs",Long.class));
+            assertEquals(0L,jdbc.queryForObject("SELECT count(*) FROM provider_usage",Long.class));
+            assertEquals(404,http(client,"GET",path,null,null,null,strangerJwt).statusCode());
+        }
+    }
+
+    @Test
     void apiAndDatabaseContractSnapshotV49() throws Exception {
         try(var client=HttpClient.newHttpClient()){
             String base="http://127.0.0.1:"+app.getEnvironment().getRequiredProperty("local.server.port");
