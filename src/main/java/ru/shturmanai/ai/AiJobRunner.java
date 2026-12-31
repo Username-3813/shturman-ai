@@ -49,6 +49,10 @@ public class AiJobRunner {
     private final double candidateRadiusKm;
     private final ru.shturmanai.service.TravelerProfileService travelerProfiles;
     private final ru.shturmanai.service.GroupInterestService groupInterests;
+    @Value("${AI_MAX_CANDIDATES_PER_DAY:12}")
+    private int dailyCandidates = DailyCatalogSelection.CANDIDATES_DEFAULT;
+    @Value("${AI_MAX_POINTS_PER_DAY:10}")
+    private int dailyPoints = DailyCatalogSelection.POINTS_DEFAULT;
 
     public AiJobRunner(AiJobService jobService,
                        ItineraryApplyService applyService,
@@ -104,6 +108,10 @@ public class AiJobRunner {
             List<CatalogPlace> candidates = findCandidates(jobId, claim.userId(), request);
             request = request.withWeather(fetchWeather(request));
             checkCurrent(jobId);
+            if(request.partial()==null) {
+                processFullDaily(claim,request,candidates);
+                return;
+            }
             SelectionMode mode = SelectionMode.AI;
             List<CatalogPlace> selected;
             try {
@@ -135,32 +143,13 @@ public class AiJobRunner {
             }
 
             checkCurrent(jobId);
-            if (request.partial() != null) {
-                try {
-                    applyService.applyPartial(jobId, mode, request.weather(), selected);
-                } catch (AiResponseException e) {
-                    if (!fallbackEnabled || mode != SelectionMode.AI) throw e;
-                    checkCurrent(jobId);
-                    applyService.applyPartial(jobId, SelectionMode.SERVER_RULES, request.weather(), candidates);
-                }
-                return;
-            }
-            ItineraryApplyService.PreparedRoute prepared;
             try {
-                raw = serverRulesBuilder.build(request, selected, mode);
-                prepared = applyService.prepare(jobId, raw, request, selected);
+                applyService.applyPartial(jobId, mode, request.weather(), selected);
             } catch (AiResponseException e) {
                 if (!fallbackEnabled || mode != SelectionMode.AI) throw e;
-                // Допустимые ID, но выбранный набор не укладывается в расписание.
-                // Пробуем весь уже оплаченный снимок без повторных внешних вызовов.
-                mode = SelectionMode.SERVER_RULES;
                 checkCurrent(jobId);
-                raw = serverRulesBuilder.build(request, candidates, mode);
-                prepared = applyService.prepare(jobId, raw, request, candidates);
+                applyService.applyPartial(jobId, SelectionMode.SERVER_RULES, request.weather(), candidates);
             }
-            checkCurrent(jobId);
-            applyService.apply(jobId, raw, mode, request.weather(), prepared);
-            log.info("Задача генерации {} обработана в режиме {}", jobId, mode);
         } catch (AiResponseException e) {
             jobService.fail(jobId, e.getMessage(), raw);
         } catch (ru.shturmanai.exception.RouteChangedException e) {
@@ -173,6 +162,77 @@ public class AiJobRunner {
             log.error("Задача генерации {} завершилась ошибкой: {}", jobId, e.getClass().getSimpleName());
             jobService.fail(jobId, "Внутренняя ошибка генерации маршрута", raw);
         }
+    }
+
+    /** Full generation: independent bounded groups, no cross-date ID movement or repeat provider call. */
+    private void processFullDaily(AiJobService.ClaimedJob claim, RouteGenerationRequest request,
+                                  List<CatalogPlace> candidates) {
+        Long jobId=claim.id();
+        var days=DailyCatalogSelection.allocate(request,candidates,serverRulesBuilder,dailyCandidates,dailyPoints);
+        var selected=new LinkedHashMap<java.time.LocalDate,List<CatalogPlace>>();
+        var fallback=new LinkedHashMap<java.time.LocalDate,List<CatalogPlace>>();
+        var warnings=new java.util.ArrayList<String>();
+        var comments=new LinkedHashMap<String,String>();
+        for(var day:days) {
+            selected.put(day.date(),List.of());
+            fallback.put(day.date(),day.candidates());
+        }
+        boolean usedFallback=false;
+        for(var group:DailyCatalogSelection.groups(days)) {
+            checkCurrent(jobId);
+            try {
+                switchService.requireEnabled(ServiceSwitch.Service.AI);
+                // Recheck consent before every external group call.
+                var profile=Boolean.TRUE.equals(request.useTravelerProfile())
+                        ? travelerProfiles.forAi(claim.userId(),request.tripId(),true)
+                        : java.util.Optional.<TravelerPreferences>empty();
+                var hints=profile.map(p->p.routeHints(request.interests())).orElse(null);
+                var result=aiClient.generateDailySelection(request,group,hints);
+                if(result==null) throw new AiResponseException("INVALID_DAILY_CATALOG_SELECTION");
+                var parsed=DailyCatalogSelection.parseDetailed(result.rawResponse(),group,jsonMapper);
+                comments.putAll(parsed.comments());
+                for(var day:group) {
+                    var merged=new LinkedHashMap<String,CatalogPlace>();
+                    for(var place:day.candidates())
+                        if(request.constraints().requiredIds().contains(place.externalId())) merged.put(place.externalId(),place);
+                    for(var place:parsed.places().get(day.date()))
+                        if(merged.size()<day.maxPoints()) merged.putIfAbsent(place.externalId(),place);
+                    if(wantsVenue(request)) for(var place:day.candidates())
+                        if(merged.size()<day.maxPoints() && "FOOD".equals(serverRulesBuilder.typeOf(place)))
+                            merged.putIfAbsent(place.externalId(),place);
+                    selected.put(day.date(),List.copyOf(merged.values()));
+                }
+            } catch(AccountAccessException | ProviderBudgetException e) {
+                throw e; // access and financial gates are not bypassed
+            } catch(ExternalServiceException | AiResponseException e) {
+                checkCurrent(jobId);
+                if(fallbackEnabled) {
+                    usedFallback=true;
+                    for(var day:group) selected.put(day.date(),day.candidates());
+                    warnings.add("AI_FALLBACK_GROUP: "+group.getFirst().date()+" — "+group.getLast().date());
+                } else {
+                    for(var day:group) warnings.add("DAY_NOT_BUILT: "+day.date()+" — ошибка отбора");
+                }
+            }
+        }
+        var mode=usedFallback?SelectionMode.SERVER_RULES:SelectionMode.AI;
+        checkCurrent(jobId);
+        String raw;
+        ItineraryApplyService.PreparedRoute prepared;
+        var chosen=selected.values().stream().flatMap(List::stream).toList();
+        try {
+            raw=serverRulesBuilder.buildByDay(request,selected,mode,warnings,comments);
+            prepared=applyService.prepare(jobId,raw,request,chosen);
+        } catch(AiResponseException e) {
+            if(!fallbackEnabled || mode!=SelectionMode.AI) throw e;
+            // Keep the original day assignments even when the selection cannot be scheduled.
+            checkCurrent(jobId);
+            mode=SelectionMode.SERVER_RULES;
+            raw=serverRulesBuilder.buildByDay(request,fallback,mode,List.of("AI_FALLBACK: исходные дневные списки"));
+            prepared=applyService.prepare(jobId,raw,request,fallback.values().stream().flatMap(List::stream).toList());
+        }
+        checkCurrent(jobId);
+        applyService.apply(jobId,raw,mode,request.weather(),prepared);
     }
 
     /** Не более шести поисков, без повторов; ошибка источника прекращает поиск. */

@@ -15,6 +15,11 @@ public interface AiClient {
                                                 TravelerPreferences.RouteHints hints) {
         return generateRoute(request,candidates);
     }
+    /** Strict date-scoped selection for full route generation. */
+    default RouteGenerationResult generateDailySelection(RouteGenerationRequest request,
+                    List<DailyCatalogSelection.Day> days, TravelerPreferences.RouteHints hints) {
+        throw new ru.shturmanai.exception.ExternalServiceException("Дневной отбор недоступен");
+    }
     /** Нормализация до создания поездки, без доступа к каталогу или маршрутам. */
     default TripPreparation.Extracted prepareTrip(TripPreparation.Fields fields,String message) {
         throw new ru.shturmanai.exception.ExternalServiceException("Диалог подготовки недоступен");

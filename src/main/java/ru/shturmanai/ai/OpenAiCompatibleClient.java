@@ -95,6 +95,16 @@ public class OpenAiCompatibleClient implements AiClient {
     }
 
     @Override
+    public RouteGenerationResult generateDailySelection(RouteGenerationRequest request,List<DailyCatalogSelection.Day> days,
+                                                         TravelerPreferences.RouteHints hints) {
+        String system=routePromptBuilder.dailySystemPrompt();
+        String user=routePromptBuilder.dailyUserPrompt(request,days,hints);
+        log.info("Дневной отбор поездки {}: дней {}, вход {} bytes, выход до {} tokens",
+                request.tripId(),days.size(),(system+user).getBytes(StandardCharsets.UTF_8).length,maxTokens);
+        return new RouteGenerationResult(callCompletion(system,user,"daily-selection:"+request.tripId()));
+    }
+
+    @Override
     public TripPreparation.Extracted prepareTrip(TripPreparation.Fields fields,String message) {
         String text=callCompletion(TripPreparationPrompt.SYSTEM,
                 TripPreparationPrompt.user(jsonMapper,fields,message),"trip-preparation",Math.min(maxTokens,1600));

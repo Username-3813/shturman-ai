@@ -58,6 +58,30 @@ public class ServerRulesRouteBuilder {
     }
 
     public String build(RouteGenerationRequest request, List<CatalogPlace> candidates, SelectionMode mode) {
+        return buildInternal(request, candidates, mode, null, List.of(),java.util.Map.of());
+    }
+
+    /** The selected ID stays on its assigned date; no borrowing from another day. */
+    public String buildByDay(RouteGenerationRequest request, java.util.Map<LocalDate,List<CatalogPlace>> selected,
+                             SelectionMode mode, List<String> selectionWarnings) {
+        return buildByDay(request,selected,mode,selectionWarnings,java.util.Map.of());
+    }
+
+    public String buildByDay(RouteGenerationRequest request, java.util.Map<LocalDate,List<CatalogPlace>> selected,
+                             SelectionMode mode, List<String> selectionWarnings,java.util.Map<String,String> comments) {
+        var all = selected.values().stream().flatMap(List::stream).toList();
+        if (all.stream().map(CatalogPlace::externalId).distinct().count()!=all.size())
+            throw new AiResponseException("DUPLICATE_DAILY_SELECTION");
+        for (LocalDate date:selected.keySet())
+            if (date.isBefore(request.startDate()) || date.isAfter(request.endDate()) ||
+                    request.constraints().isRestDay(date) && !selected.get(date).isEmpty())
+                throw new AiResponseException("INVALID_DAILY_SELECTION_DATE");
+        return buildInternal(request, all, mode, selected, selectionWarnings,comments);
+    }
+
+    private String buildInternal(RouteGenerationRequest request, List<CatalogPlace> candidates, SelectionMode mode,
+                                 java.util.Map<LocalDate,List<CatalogPlace>> selected, List<String> selectionWarnings,
+                                 java.util.Map<String,String> comments) {
         long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
         if (days < 1 || days > 14) throw new AiResponseException("INVALID_TRIP_DATES");
         RestDays.validate(request.constraints().restDays(),request.startDate(),request.endDate());
@@ -69,7 +93,7 @@ public class ServerRulesRouteBuilder {
         var available = pool.stream().map(CatalogPlace::externalId).collect(java.util.stream.Collectors.toSet());
         if (!available.containsAll(required)) throw new AiResponseException("REQUIRED_PLACE_NOT_FOUND: обязательное место недоступно");
         StringBuilder daysJson = new StringBuilder();
-        List<String> warnings = new ArrayList<>();
+        List<String> warnings = new ArrayList<>(selectionWarnings);
         if (mode == SelectionMode.SERVER_RULES)
             warnings.add("AI_FALLBACK: маршрут построен серверным отбором без нейросети");
         warnings.add("COST_UNKNOWN: цены посещений и переездов не подтверждены");
@@ -84,7 +108,7 @@ public class ServerRulesRouteBuilder {
             LocalDate date = request.startDate().plusDays(dayIndex);
             if (request.constraints().isRestDay(date)) {
                 if (dayIndex > 0) daysJson.append(',');
-                appendDay(daysJson,date,List.of(),mode,request);
+                appendDay(daysJson,date,List.of(),mode,request,comments);
                 continue;
             }
             if (request.constraints().logistics()!=null) {
@@ -93,9 +117,12 @@ public class ServerRulesRouteBuilder {
                 if (request.constraints().destination(date,request.endDate())==null)
                     warnings.add("DESTINATION_NOT_SET: "+date+", дорога после последнего посещения исключена");
             }
-            int target = Math.min(policy.maxPointsPerDay(), Math.max(required.size(),
-                    (int) Math.ceil((double) pool.size() / request.constraints().activeDays(date,request.endDate()))));
-            List<PlannedPoint> planned = planDay(pool, policy, request, target, date, required);
+            var dayPool = selected==null ? pool : new ArrayList<>(CatalogCandidates.index(selected.getOrDefault(date,List.of())).values());
+            int target = selected==null
+                    ? Math.min(policy.maxPointsPerDay(), Math.max(required.size(),
+                    (int) Math.ceil((double) pool.size() / request.constraints().activeDays(date,request.endDate()))))
+                    : Math.min(policy.maxPointsPerDay(), dayPool.size());
+            List<PlannedPoint> planned = planDay(dayPool, policy, request, target, date, required);
             if(request.constraints().dailyPlanning()!=null) {
                 var schedule=agenda(request,date,planned);
                 if(!schedule.feasible()) throw new AiResponseException("FAMILY_WINDOW_CONFLICT");
@@ -113,7 +140,7 @@ public class ServerRulesRouteBuilder {
             if (planned.isEmpty()) warnings.add("DAY_NOT_BUILT: день " + date + " оставлен свободным"
                     + (request.constraints().logistics()!=null ? ", проверь временное окно и граничные переезды" : ""));
             if (dayIndex > 0) daysJson.append(',');
-            appendDay(daysJson, date, planned, mode,request);
+            appendDay(daysJson, date, planned, mode,request,comments);
         }
 
         if (!required.isEmpty()) throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED: обязательные места не помещаются в маршрут");
@@ -428,12 +455,17 @@ public class ServerRulesRouteBuilder {
     // ------------------------------------------------------------------
 
     private void appendDay(StringBuilder sb, LocalDate date, List<PlannedPoint> planned,
-                           SelectionMode mode, RouteGenerationRequest request) {
+                           SelectionMode mode, RouteGenerationRequest request,java.util.Map<String,String> comments) {
         sb.append("{\"date\":\"").append(date).append("\",");
         sb.append("\"title\":").append(quote(request.constraints().isRestDay(date) ? "День отдыха" : "День " + date)).append(',');
-        sb.append("\"summary\":").append(quote(request.constraints().isRestDay(date) ? "День отдыха без запланированных посещений" : planned.isEmpty()
-                ? "Свободное время: нет подходящих подтверждённых мест"
-                : "Расписание составлено сервером по каталогу 2ГИС")).append(',');
+        String summary=request.constraints().isRestDay(date) ? "День отдыха без запланированных посещений" : planned.isEmpty()
+                ? "Свободное время: нет подходящих подтверждённых мест" : "Расписание составлено сервером по каталогу 2ГИС";
+        var reasons=planned.stream().map(p->comments.get(p.place().externalId())).filter(c->c!=null && !c.isBlank()).toList();
+        if(!reasons.isEmpty()) {
+            summary+=". Комментарии выбора ИИ (не подтверждённые сведения): "+String.join("; ",reasons);
+            if(summary.codePointCount(0,summary.length())>2000) summary=summary.substring(0,summary.offsetByCodePoints(0,2000));
+        }
+        sb.append("\"summary\":").append(quote(summary)).append(',');
         sb.append("\"points\":[");
         for (int i = 0; i < planned.size(); i++) {
             if (i > 0) sb.append(',');

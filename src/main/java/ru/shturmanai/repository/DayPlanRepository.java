@@ -32,4 +32,8 @@ public interface DayPlanRepository extends JpaRepository<DayPlan, Long> {
     @Modifying(flushAutomatically = true)
     @Query("delete from DayPlan d where d.tripId = :tripId")
     void deleteAllForTrip(@Param("tripId") Long tripId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("delete from DayPlan d where d.tripId = :tripId and d.id not in :keepIds")
+    void deleteAllForTripExcept(@Param("tripId") Long tripId,@Param("keepIds") java.util.Collection<Long> keepIds);
 }

@@ -2549,6 +2549,30 @@ class GenerationQueueIntegrationTest {
         }
     }
 
+    @Test
+    void incompleteFullRegenerationKeepsPreviousUnbuiltDate() {
+        long owner=user(), trip=trip(owner);
+        applyCatalogJob(owner,enqueue(owner,trip,key()),List.of(planningPlace("old-a"),planningPlace("old-b")));
+        long oldDay=dayIds(trip).getLast(), oldPoint=pointsOfDay(oldDay).getFirst();
+        String snapshot=pointSnapshot(oldPoint);
+        var next=itinerary.startGeneration(owner,trip,new GenerateItineraryRequest(true,routeVersion(trip),null),key());
+        var claim=jobs.claimNext().orElseThrow();
+        assertEquals(next.jobId(),claim.id());
+        var json=app.getBean(tools.jackson.databind.json.JsonMapper.class);
+        var request=json.readValue(claim.payload(),ru.shturmanai.ai.RouteGenerationRequest.class);
+        var catalog=List.of(planningPlace("new-first"));
+        var raw=app.getBean(ru.shturmanai.ai.ServerRulesRouteBuilder.class).buildByDay(
+                request,Map.of(request.startDate(),catalog),SelectionMode.AI,List.of());
+        var apply=app.getBean(ItineraryApplyService.class);
+        apply.apply(next.jobId(),raw,SelectionMode.AI,null,apply.prepare(next.jobId(),raw,request,catalog));
+        assertEquals(AiJobStatus.PARTIAL,jobs.getOwned(owner,next.jobId()).getStatus());
+        assertEquals(oldDay,dayIds(trip).getLast());
+        assertEquals(snapshot,pointSnapshot(oldPoint));
+        assertEquals(2,dayIds(trip).size());
+        assertTrue(jobs.warningsOf(jobs.getOwned(owner,next.jobId())).stream().anyMatch(w->w.startsWith("DATA_STALE")));
+        assertNotNull(pointId(trip,"new-first"));
+    }
+
     private long routeVersion(long trip) {
         return jdbc.queryForObject("SELECT version FROM trips WHERE id=?", Long.class, trip);
     }

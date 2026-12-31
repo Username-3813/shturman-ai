@@ -148,6 +148,28 @@ public class ItineraryApplyService {
         if (!seen.containsAll(request.constraints().requiredIds()))
             throw new AiResponseException("REQUIRED_PLACE_NOT_SCHEDULED");
         var oldPoints = routePointRepository.findByDayPlanTripIdOrderByOrder(trip.getId());
+        // Unbuilt dates in a confirmed regeneration keep their actual previous day entities.
+        // Never introduce duplicate IDs or retain an old agenda under changed logistics/settings.
+        var staleDays=new java.util.LinkedHashMap<java.time.LocalDate,DayPlan>();
+        if(request.regenerate()) {
+            var emptyDates=route.days().stream().filter(d->d.points().isEmpty() && !request.constraints().isRestDay(d.date()))
+                    .map(AiRouteValidator.ValidDay::date).collect(java.util.stream.Collectors.toSet());
+            for(var day:dayPlanRepository.findByTripIdOrderByDayNumber(trip.getId()))
+                if(emptyDates.contains(day.getDate())) staleDays.put(day.getDate(),day);
+        }
+        var staleIds=staleDays.values().stream().map(DayPlan::getId).collect(java.util.stream.Collectors.toSet());
+        var retainedAgendas=ru.shturmanai.ai.DailyAgenda.read(trip.getDailyAgenda()).stream()
+                .filter(d->staleIds.contains(d.dayId())).toList();
+        if(!staleIds.isEmpty()) {
+            if(oldPoints.stream().anyMatch(p->staleIds.contains(p.getDayPlanId()) && seen.contains(p.getDgisId())))
+                throw new RouteChangedException("ROUTE_CHANGED: новый маршрут повторяет место прежнего непостроенного дня");
+            if(!java.util.Objects.equals(ru.shturmanai.ai.DailyPlanningSettings.read(trip.getDailyPlanning()),request.constraints().dailyPlanning())
+                    || !java.util.Objects.equals(trip.getArrivalTime(),request.constraints().arrivalTime())
+                    || !java.util.Objects.equals(trip.getDepartureTime(),request.constraints().departureTime())
+                    || !java.util.Objects.equals(ru.shturmanai.ai.TripLogistics.read(trip.getLogistics()),request.constraints().logistics())
+                    || request.constraints().dailyPlanning()!=null && retainedAgendas.size()!=staleIds.size())
+                throw new RouteChangedException("ROUTE_CHANGED: прежние непостроенные дни нельзя сохранить с изменёнными условиями");
+        }
         if (oldPoints.stream().anyMatch(p -> p.isFixedTime() || p.hasBooking() || p.isVisited() || p.isPinned() || p.isManualTransport()
                 || p.getSource() == PointSource.USER || p.getSource() == PointSource.EXTERNAL)
                 || oldPoints.stream().anyMatch(p -> p.isRequiredPlace() && !seen.contains(p.getDgisId())))
@@ -178,13 +200,15 @@ public class ItineraryApplyService {
                         policy.bufferMinutes(), policy.maxTransferMinutes()).toJson(jsonMapper));
             }
         }
-        dayPlanRepository.deleteAllForTrip(trip.getId());
+        if(staleIds.isEmpty()) dayPlanRepository.deleteAllForTrip(trip.getId());
+        else dayPlanRepository.deleteAllForTripExcept(trip.getId(),staleIds);
         dayWeatherRepository.deleteAllForTrip(trip.getId());
         saveWeatherSnapshot(trip.getId(), request.weather());
 
-        List<ru.shturmanai.ai.DailyAgenda.Day> agendas=new ArrayList<>();
+        List<ru.shturmanai.ai.DailyAgenda.Day> agendas=new ArrayList<>(retainedAgendas);
         trip.setDailyPlanning(request.constraints().dailyPlanning()==null?null:request.constraints().dailyPlanning().toJson());
         for (AiRouteValidator.ValidDay validDay : route.days()) {
+            if(staleDays.containsKey(validDay.date())) continue;
             DayPlan day = new DayPlan();
             day.setTripId(trip.getId());
             day.setDate(validDay.date());
@@ -245,14 +269,16 @@ public class ItineraryApplyService {
                 agendas.add(new ru.shturmanai.ai.DailyAgenda.Day(savedDay.getId(),validDay.date(),request.plannerProfile().version(),schedule));
             }
         }
+        agendas.sort(java.util.Comparator.comparing(ru.shturmanai.ai.DailyAgenda.Day::date));
         trip.setDailyAgenda(request.constraints().dailyPlanning()==null?null:ru.shturmanai.ai.DailyAgenda.write(agendas));
         // Если срок истёк на сохранении, откатить весь маршрут, а worker отметит задачу FAILED.
         if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
         // ГТ-038: правка маршрута увеличивает общую версию в той же транзакции
         trip.touchRoute();
         budgetRecalculator.recalculate(trip.getId(), false);
-        boolean partial = !route.problems().isEmpty();
+        boolean partial = !route.problems().isEmpty() || !staleDays.isEmpty();
         List<String> warnings = new ArrayList<>(route.warnings());
+        staleDays.forEach((date,day)->warnings.add("DATA_STALE: "+date+" — сохранён предыдущий день от "+day.getUpdatedAt()+" UTC"));
         if (jobService.executionExpired(job)) throw new RouteChangedException("JOB_TIMEOUT: истёк срок исполнения");
         jobService.completeResultReservation(job);
         job.setStatus(partial ? AiJobStatus.PARTIAL : AiJobStatus.SUCCEEDED);
