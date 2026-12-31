@@ -1,6 +1,6 @@
 import {ApiError, get, post} from '../api.js';
 import {idempotencyKey} from './idempotency.js';
-import {CLS, esc, formatMoney, toast} from '../ui.js';
+import {CLS, esc, formatMoney, toast, confirmDialog} from '../ui.js';
 
 const PROMPTS = [
     'Замени ужин на более бюджетное место',
@@ -160,13 +160,12 @@ export function initChat(container, ctx) {
             || (applyBtn || rejectBtn).dataset.rejectProposal);
         try {
             if (applyBtn) {
-                const version = ctx.trip ? ctx.trip.version : null;
-                const confirmed = version !== null
-                    ? prompt('Подтверди применение. Ожидаемая версия маршрута:', String(version))
-                    : null;
-                if (confirmed === null && version !== null) return;
+                const version = ctx.trip?.version;
+                if(!ctx.editable||!Number.isSafeInteger(version))return;
+                if(!await confirmDialog('Применить показанное предложение к текущей версии маршрута? Сервер проверит актуальность и правила.',{confirmText:'Применить'}))return;
+                if(ctx.trip.version!==version){toast('Маршрут изменился. Обнови предложение','error');return;}
                 await post(`/api/v1/trips/${ctx.id}/chat/messages/proposals/${messageId}/apply`,
-                    {expectedRouteVersion: version === null ? null : Number(confirmed)});
+                    {expectedRouteVersion:version},{retry:false});
                 toast('Изменение применено, маршрут пересчитан', 'success');
             } else {
                 await post(`/api/v1/trips/${ctx.id}/chat/messages/proposals/${messageId}/reject`, {});
@@ -271,10 +270,15 @@ export function initChat(container, ctx) {
                 body.dayPlanId = Number(daySelect.value);
             }
             const fingerprint=JSON.stringify(body);
-            if(!pendingSend || pendingSend.fingerprint!==fingerprint)
-                pendingSend={fingerprint,key:idempotencyKey()};
+            if(pendingSend&&(pendingSend.fingerprint!==fingerprint||Date.now()-pendingSend.createdAt>=86400000)) {
+                if(!await confirmDialog('Предыдущий запрос не подтверждён или срок ключа истёк. Проверь историю прежде чем начать новый запрос.',{confirmText:'Начать новый запрос'})) {
+                    messages=messages.filter(m=>!m.temp);text.value=content;return;
+                }
+                pendingSend=null;
+            }
+            if(!pendingSend)pendingSend={fingerprint,key:idempotencyKey(),createdAt:Date.now()};
             const result = await post(`/api/v1/trips/${ctx.id}/chat/messages`, body,
-                {headers: {'Idempotency-Key': pendingSend.key}});
+                {retry:false,headers: {'Idempotency-Key': pendingSend.key}});
             pendingSend=null;
             messages = messages.filter((m) => !m.temp && m.id!==result.userMessage.id && m.id!==result.aiMessage.id);
             messages.push(result.userMessage, result.aiMessage);
@@ -290,9 +294,10 @@ export function initChat(container, ctx) {
                 throw err;
             }
             toast(err.message, 'error');
-            if (err.status !== 503) {
-                text.value = content;
-            }
+            if (err.status===0||err.status>=500||['IDEMPOTENCY_IN_PROGRESS','IDEMPOTENCY_CONFLICT'].includes(err.code)) {
+                text.value=content;
+                toast('Проверь историю; повтор того же сообщения использует прежний ключ.','info');
+            } else {pendingSend=null;text.value=content;}
             sending = false;
             await loadHistory();
         } finally {

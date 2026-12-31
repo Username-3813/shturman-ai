@@ -15,6 +15,8 @@ import {openShareModal} from './share.js';
 import {createTripMap} from './trip-map.js';
 import {openPlaceSearch} from './places.js';
 import {openRestModal} from './trip-manual.js';
+import {openLogistics,openDailyPlanning,openBookings,renderPublicAgenda} from './trip-travel.js';
+import {renderWeatherScenario} from './weather-scenario.js';
 
 const EDITABLE = ['DRAFT', 'PLANNING', 'READY', 'ACTIVE'];
 
@@ -66,10 +68,10 @@ function renderHead(ctx) {
     if (ctx.editable) {
         primary.push(actionButton('edit', 'fa-solid fa-pen', 'Изменить', CLS.ghost));
     }
-    if (ctx.owner && t.status === 'READY') {
+    if (ctx.editable && t.status === 'READY') {
         primary.push(actionButton('start', 'fa-solid fa-play', 'Начать поездку', CLS.primary));
     }
-    if (ctx.owner && t.status === 'ACTIVE') {
+    if (ctx.editable && t.status === 'ACTIVE') {
         primary.push(actionButton('finish', 'fa-solid fa-flag-checkered', 'Завершить', CLS.primary));
     }
     if (ctx.editable) {
@@ -78,7 +80,12 @@ function renderHead(ctx) {
         if (ctx.openingHours?.points?.length && !ctx.hoursBusy && ctx.generation?.canStart)
             primary.push(actionButton('opening-hours', 'fa-regular fa-clock', 'Проверить часы работы', CLS.ghost));
     }
-    if (ctx.owner) menu.push(menuItem('export', 'fa-solid fa-file-pdf', 'Экспорт в PDF'));
+    if (ctx.owner) {
+        primary.push(actionButton('logistics','fa-solid fa-route','Логистика',CLS.ghost));
+        primary.push(actionButton('daily','fa-solid fa-utensils','Семья и питание',CLS.ghost));
+        primary.push(actionButton('bookings','fa-solid fa-ticket','Брони и билеты',CLS.ghost));
+        menu.push(menuItem('export', 'fa-solid fa-file-pdf', 'Экспорт в PDF'));
+    }
     menu.push(menuItem('ics', 'fa-regular fa-calendar-plus', 'Календарь (.ics)'));
     if (ctx.owner) menu.push(menuItem('share', 'fa-solid fa-share-nodes', 'Поделиться'));
     if (ctx.editable) {
@@ -127,6 +134,8 @@ function renderAll(ctx) {
     renderGeneration(ctx);
     ctx.map.update(ctx.itinerary.days);
     renderItinerary(ctx.el.days, ctx);
+    void renderPublicAgenda(ctx);
+    renderWeatherScenario(ctx);
     renderBudget(ctx.el.budget, ctx);
     renderMembers(ctx.el.members, ctx).catch(() => {
     });
@@ -174,9 +183,12 @@ function openEditModal(ctx) {
                     <p class="mt-1 text-sm text-rose-600" data-error-for="budget"></p>
                 </div>
                 <div>
-                    <label class="${CLS.label}">Человек</label>
-                    <input name="peopleCount" type="number" min="1" max="20" class="${CLS.input}" value="${esc(t.peopleCount)}">
-                    <p class="mt-1 text-sm text-rose-600" data-error-for="peopleCount"></p>
+                    <label class="${CLS.label}">Взрослых</label>
+                    <input name="adultsCount" type="number" min="1" max="20" step="1" class="${CLS.input}" value="${esc(t.adultsCount)}">
+                    <p class="mt-1 text-sm text-rose-600" data-error-for="adultsCount"></p>
+                    <label class="${CLS.label} mt-2">Детей</label>
+                    <input name="childrenCount" type="number" min="0" max="19" step="1" class="${CLS.input}" value="${esc(t.childrenCount)}">
+                    <p class="mt-1 text-sm text-rose-600" data-error-for="childrenCount"></p>
                 </div>
             </div>
             <p class="hidden rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-700" data-form-error></p>
@@ -189,7 +201,7 @@ function openEditModal(ctx) {
         clearFieldErrors(form);
         const title = form.title.value.trim();
         const budget = Number(form.budget.value);
-        const people = Number(form.peopleCount.value);
+        const adults = Number(form.adultsCount.value), children=Number(form.childrenCount.value);
 
         const problems = [];
         if (!title) {
@@ -198,9 +210,8 @@ function openEditModal(ctx) {
         if (form.budget.value === '' || Number.isNaN(budget) || budget < 0) {
             problems.push({field: 'budget', message: 'Бюджет не меньше 0'});
         }
-        if (!Number.isInteger(people) || people < 1 || people > 20) {
-            problems.push({field: 'peopleCount', message: 'От 1 до 20 человек'});
-        }
+        if (!form.adultsCount.value || !Number.isInteger(adults) || adults < 1 || adults > 20) problems.push({field:'adultsCount',message:'От 1 до 20 взрослых'});
+        if (form.childrenCount.value === '' || !Number.isInteger(children) || children < 0 || adults+children > 20) problems.push({field:'childrenCount',message:'Всего в группе не больше 20 человек'});
         if (problems.length) {
             showFieldErrors(form, problems);
             return;
@@ -213,9 +224,8 @@ function openEditModal(ctx) {
         if (budget !== Number(t.budget)) {
             body.budget = budget;
         }
-        if (people !== t.peopleCount) {
-            body.peopleCount = people;
-        }
+        if (adults !== t.adultsCount) body.adultsCount = adults;
+        if (children !== t.childrenCount) body.childrenCount = children;
         if (Object.keys(body).length === 1) {
             m.close();
             return;
@@ -224,7 +234,7 @@ function openEditModal(ctx) {
         const button = form.querySelector('button[type="submit"]');
         setBusy(button, true, 'Сохраняем...');
         try {
-            await patch('/api/v1/trips/' + ctx.id, body);
+            await patch('/api/v1/trips/' + ctx.id, body,{retry:false});
             m.close();
             toast('Поездка обновлена', 'success');
             await ctx.refresh();
@@ -290,11 +300,13 @@ export async function render(container, params) {
         <div class="mt-6 grid gap-6 lg:grid-cols-3">
             <div class="space-y-6 lg:col-span-2">
                 <div id="map"></div>
+                <div id="agenda"></div>
                 <div id="days" class="space-y-6"></div>
             </div>
             <aside class="space-y-6">
                 <div id="budget"></div>
                 <div id="members"></div>
+                <div id="weather-scenario"></div>
                 <div id="weather-advice-slot"></div>
                 <div id="packing-slot"></div>
             </aside>
@@ -305,6 +317,8 @@ export async function render(container, params) {
         head: container.querySelector('#head'),
         gen: container.querySelector('#gen'),
         map: container.querySelector('#map'),
+        agenda: container.querySelector('#agenda'),
+        weather: container.querySelector('#weather-scenario'),
         days: container.querySelector('#days'),
         budget: container.querySelector('#budget'),
         members: container.querySelector('#members')
@@ -371,6 +385,15 @@ export async function render(container, params) {
                     break;
                 case 'places':
                     openPlaceSearch(ctx);
+                    break;
+                case 'logistics':
+                    await openLogistics(ctx);
+                    break;
+                case 'daily':
+                    await openDailyPlanning(ctx);
+                    break;
+                case 'bookings':
+                    await openBookings(ctx);
                     break;
                 case 'rest-days':
                     openRestModal(ctx);

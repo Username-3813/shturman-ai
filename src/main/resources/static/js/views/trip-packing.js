@@ -109,19 +109,23 @@ export function initPacking(container, ctx) {
     }
 
     async function generate() {
+        if(busy||!ctx.editable)return;
+        busy=true;
         const hasItems = packing && (packing.items || []).length > 0;
+        if(!hasItems&&!await confirmDialog('Сформировать список вещей с ИИ? Используется квота генерации.',{confirmText:'Сформировать'})){busy=false;return;}
         if (hasItems) {
             const ok = await confirmDialog(
                 'Нейросеть составит список вещей заново: текущий список будет полностью заменён. Продолжить?',
                 {confirmText: 'Сформировать'});
-            if (!ok) return;
+            if (!ok) {busy=false;return;}
         }
+        if(!root.isConnected||!ctx.editable){busy=false;return;}
         busy = true;
         root.querySelectorAll('[data-act="ai"]').forEach((b) => b.disabled = true);
         const card = root.firstElementChild;
         if (card) card.classList.add('opacity-60', 'pointer-events-none');
         try {
-            packing = await post(`/api/v1/trips/${ctx.id}/packing/generate`, {withChildren: false});
+            packing = await post(`/api/v1/trips/${ctx.id}/packing/generate`, {withChildren: ctx.trip.childrenCount > 0},{retry:false});
             render();
             toast('Чек-лист собран нейросетью', 'success');
         } catch (err) {

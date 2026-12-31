@@ -1,219 +1,107 @@
-import {esc, TRANSPORT_MODES} from '../ui.js';
+import {CLS,esc,TRANSPORT_MODES,formatMoney} from '../ui.js';
 import {get} from '../api.js';
+import {mapRoute,projection} from './map-model.js';
 
-const COLORS = ['#4f46e5', '#db2777', '#059669', '#d97706', '#0284c7', '#7c3aed', '#dc2626', '#0d9488'];
-
-function hasCoords(p) { return p.latitude != null && p.longitude != null; }
-function colorOf(day) { return COLORS[(day.dayNumber - 1) % COLORS.length]; }
-
-let mapglPromise = null, dgisApiKey = null, loadFailed = false;
-
-// Загрузка MapGL JS API 2ГИС (loader.js с ключом, глобальный объект window.mapgl)
-async function loadMapgl() {
-    if (window.mapgl && window.mapgl.Map) return mapglPromise || Promise.resolve();
-    if (mapglPromise) return mapglPromise;
-    mapglPromise = (async () => {
-        if (dgisApiKey === null) {
-            try { dgisApiKey = (await get('/api/v1/config', {auth: false})).mapApiKey || ''; }
-            catch (e) { dgisApiKey = ''; }
-        }
-        if (!dgisApiKey) throw new Error('NO_API_KEY');
-        await new Promise((resolve, reject) => {
-            const s = document.createElement('script');
-            s.src = `https://maps.api.2gis.ru/2.0/loads/loader.js?apikey=${encodeURIComponent(dgisApiKey)}`;
-            s.async = true; s.onload = resolve;
-            s.onerror = () => { loadFailed = true; reject(new Error('2GIS_MAPS_LOAD_FAILED')); };
-            document.head.appendChild(s);
-        });
-        // loader.js может догружать API асинхронно — ждём window.mapgl
-        await new Promise((resolve, reject) => {
-            const started = Date.now();
-            (function poll() {
-                if (window.mapgl && window.mapgl.Map) return resolve();
-                if (Date.now() - started > 8000) return reject(new Error('TIMEOUT'));
-                setTimeout(poll, 100);
-            })();
-        });
-    })();
-    return mapglPromise;
+let loader=null;
+async function loadMapgl(){
+    if(window.mapgl?.Map)return window.mapgl;
+    if(loader)return loader;
+    loader=new Promise((resolve,reject)=>{
+        const script=document.createElement('script');
+        // MapGL v1, not the legacy RasterJS loader. Key belongs in Map options.
+        script.src='https://mapgl.2gis.com/api/js/v1';script.async=true;
+        const timeout=setTimeout(()=>{script.remove();reject(Error('Карта не загрузилась'));},12000);
+        script.onload=()=>{clearTimeout(timeout);window.mapgl?.Map?resolve(window.mapgl):reject(Error('MapGL недоступен'));};
+        script.onerror=()=>{clearTimeout(timeout);script.remove();reject(Error('MapGL недоступен'));};
+        document.head.appendChild(script);
+    }).catch(e=>{loader=null;throw e;});
+    return loader;
 }
-
-// Круглая иконка маркера с номером точки (SVG в data-URI, цвет дня маршрута)
-function iconDataUri(color, text) {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">`
-        + `<circle cx="15" cy="15" r="13" fill="${color}" stroke="#ffffff" stroke-width="2"/>`
-        + `<text x="15" y="20" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13"`
-        + ` font-weight="bold" fill="#ffffff">${text}</text></svg>`;
-    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+function icon(color,number){
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="14" fill="'+color+'" stroke="white" stroke-width="2"/><text x="16" y="21" font-size="12" font-weight="bold" text-anchor="middle" fill="white">'+esc(number)+'</text></svg>';
+    return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
 }
-
-export function createTripMap(root, trip) {
-    let map = null, selected = 'all', days = [], objects = [], popup = null;
-    // 2ГИС ждёт центр в порядке [долгота, широта]
-    const center = trip && trip.cityLatitude != null
-        ? [Number(trip.cityLongitude), Number(trip.cityLatitude)] : null;
-
-    function closePopup() {
-        if (popup) { try { popup.destroy(); } catch (e) { /* уже разрушен */ } popup = null; }
+const button=(action,label)=>'<button type="button" class="'+CLS.btn+' '+CLS.ghost+' px-3 py-1 text-sm" data-map-act="'+action+'">'+esc(label)+'</button>';
+export function createTripMap(root,trip){
+    let days=[],selected='all',mode='local',map=null,objects=[],chosen=null,epoch=0,api=null,key=null,observer=null,fingerprint=null;
+    const alive=()=>root.isConnected;
+    const cleanObjects=()=>{for(const o of objects){try{o.destroy();}catch(_){}}objects=[];};
+    function cleanMap(){cleanObjects();if(map){try{map.destroy();}catch(_){}map=null;}}
+    function dispose(){epoch++;cleanMap();observer?.disconnect();observer=null;root.onclick=null;}
+    if(typeof MutationObserver!=='undefined'){
+        observer=new MutationObserver(()=>{if(!alive())dispose();});
+        observer.observe(document.body,{childList:true,subtree:true});
     }
-
-    // Всплывающая карточка точки: название, время, адрес, дорога, цена
-    function showPointPopup(point, pos) {
-        if (!mapgl.Popup) return;
-        closePopup();
-        const time = point.startTime ? (point.endTime ? `${point.startTime} - ${point.endTime}` : point.startTime) : '';
-        const cost = point.costEstimate == null ? null : Number(point.costEstimate);
-        const rows = [];
-        if (time) rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-regular fa-clock" style="color:#94a3b8"></i> ${esc(time)}</div>`);
-        if (point.address) rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid fa-location-dot" style="color:#94a3b8"></i> ${esc(point.address)}</div>`);
-        const leg = point.transportFromPrevious;
-        if (leg && leg.mode) {
-            const mode = TRANSPORT_MODES[leg.mode] || TRANSPORT_MODES.OTHER;
-            const legParts = [mode.label];
-            if (leg.minutes) legParts.push(leg.minutes + ' мин');
-            const legCost = Number(leg.cost || 0);
-            if (leg.cost == null) legParts.push('Цена неизвестна');
-            else if (legCost > 0) legParts.push(legCost.toLocaleString('ru-RU') + ' ₽');
-            rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid ${mode.icon}" style="color:#94a3b8"></i> Дорога сюда: ${esc(legParts.join(' · '))}</div>`);
-        }
-        rows.push(`<div style="font-size:12px;color:#475569;margin-top:2px"><i class="fa-solid fa-wallet" style="color:#94a3b8"></i> ${cost == null ? 'Цена неизвестна' : esc(Number(cost).toLocaleString('ru-RU')) + (point.visitPrice?.unit === 'PER_GROUP' ? ' ₽ за группу' : ' ₽ / взрослого') + (point.visitPrice?.quality === 'APPROXIMATE' ? ' (оценка)' : '')}</div>`);
-        popup = new mapgl.Popup(map, {
-            coordinates: pos,
-            content: `<div style="font-family:inherit;min-width:170px;max-width:240px;padding:10px 12px">
-                <div style="font-weight:700;font-size:13px;line-height:1.3;color:#0f172a">${esc(point.name)}</div>
-                ${rows.join('')}</div>`
+    function model(){return mapRoute(days,selected);}
+    function detail(marker){
+        chosen=marker?.key??null;
+        const box=root.querySelector('[data-map-detail]');if(!box)return;
+        if(!marker){box.textContent='Выбери посещение на схеме или в списке.';return;}
+        const p=marker.point,price=p.visitPrice?.unit==='PER_GROUP'?' за группу':p.visitPrice?.unit==='PER_PERSON'?' на взрослого':' (единица неизвестна)';
+        box.innerHTML='<strong>День '+esc(marker.dayNumber)+' · '+esc(marker.order)+'. '+esc(p.name)+'</strong><p>'+esc(p.startTime||'Время не указано')+(p.endTime?' – '+esc(p.endTime):'')+'</p>'+
+            (p.address?'<p>'+esc(p.address)+'</p>':'')+'<p>'+esc(p.costEstimate==null?'Цена неизвестна':formatMoney(p.costEstimate)+price+(p.visitPrice?.quality==='APPROXIMATE'?' (оценка)':''))+'</p>'+
+            '<p class="text-xs">'+(p.dgisId&&p.catalogVerifiedAt?'ID 2ГИС подтверждён':'Координаты/идентификатор не подтверждены каталогом')+'</p>'+
+            (!marker.pos?'<p class="text-xs text-amber-700">Нет корректных координат</p>':'');
+    }
+    function schematic(m){
+        const pr=projection(m.markers);
+        if(!pr)return '<p class="rounded-xl bg-slate-50 p-4 text-sm">Нет посещений с координатами; список ниже остаётся доступен.</p>';
+        const num=n=>Math.round(n*10)/10;
+        return '<svg viewBox="0 0 640 320" role="img" aria-label="Схема координат посещений, не навигация" class="w-full rounded-xl bg-slate-50 border">'+
+            m.legs.map(l=>{const [x1,y1]=pr.project(l.from.pos),[x2,y2]=pr.project(l.to.pos);return '<line x1="'+num(x1)+'" y1="'+num(y1)+'" x2="'+num(x2)+'" y2="'+num(y2)+'" stroke="'+l.color+'" stroke-width="2" stroke-dasharray="6 4"/>';}).join('')+
+            m.markers.map(p=>{const [x,y]=pr.project(p.pos);return '<g data-map-point="'+esc(p.key)+'" role="button" tabindex="0" aria-label="'+esc(p.point.name)+'"><circle cx="'+num(x)+'" cy="'+num(y)+'" r="13" fill="'+p.color+'" stroke="white" stroke-width="2"/><text x="'+num(x)+'" y="'+num(y+4)+'" text-anchor="middle" fill="white" font-size="11">'+esc(p.order)+'</text></g>';}).join('')+'</svg>';
+    }
+    function render(message=''){
+        if(!alive())return;
+        const m=model();
+        root.innerHTML='<section class="'+CLS.card+' p-4"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="text-lg font-bold">Карта и схема маршрута</h2>'+
+            (mode==='provider'?button('local','Схема без подложки'):m.markers.length?button('provider','Открыть карту 2ГИС'):'')+'</div>'+
+            '<p class="mt-2 text-sm text-slate-600">Нумерация по дням. Линии показывают только последовательность посещений, не дорогу, расстояние или навигацию.</p>'+
+            (message?'<p role="status" class="mt-2 rounded-xl bg-amber-50 p-3 text-sm">'+esc(message)+'</p>':'')+
+            '<div class="my-3 flex flex-wrap gap-2">'+button('day-all','Все дни')+days.map(d=>'<button type="button" data-map-day="'+esc(d.dayNumber)+'" aria-pressed="'+(String(selected)===String(d.dayNumber))+'" class="rounded-full border px-3 py-1 text-xs">День '+esc(d.dayNumber)+(d.restDay?' · отдых':'')+'</button>').join('')+'</div>'+
+            (mode==='provider'?'<div data-map-canvas style="height:340px" class="rounded-xl overflow-hidden"></div>':schematic(m))+
+            '<p class="mt-2 text-xs text-slate-500">На схеме '+m.markers.length+' · без координат '+m.missing.length+'</p>'+
+            '<div class="mt-2 flex flex-wrap gap-2">'+[...m.markers,...m.missing].sort((a,b)=>a.dayNumber-b.dayNumber||a.order-b.order).map(p=>'<button type="button" data-map-point="'+esc(p.key)+'" class="rounded-lg border px-2 py-1 text-xs">'+esc(p.dayNumber+'.'+p.order+' '+p.point.name)+(p.pos?'':' (нет координат)')+'</button>').join('')+'</div>'+
+            '<div data-map-detail class="mt-3 rounded-xl bg-slate-50 p-3 text-sm"></div></section>';
+        detail([...m.markers,...m.missing].find(x=>x.key===chosen));
+    }
+    function drawProvider(){
+        const m=model(),pr=projection(m.markers);if(!pr){mode='local';render();return;}
+        const canvas=root.querySelector('[data-map-canvas]');if(!canvas)return;
+        const zoom=Math.max(3,Math.min(16,Math.floor(Math.log2(360/Math.max(pr.span,0.01)))-1));
+        map=new api.Map(canvas,{center:pr.center,zoom,key});
+        if(typeof map.on==='function')for(const event of ['invalidtilekey','styleloaderror','webglcontextlost'])map.on(event,()=>fallback('Карта 2ГИС недоступна; сохранена схема.'));
+        m.markers.forEach(p=>{
+            const marker=new api.Marker(map,{coordinates:p.pos,icon:icon(p.color,p.order)});
+            marker.on?.('click',()=>detail(p));objects.push(marker);
         });
+        m.legs.forEach(l=>objects.push(new api.Polyline(map,{coordinates:[l.from.pos,l.to.pos],color:l.color,width:2})));
     }
-
-    function renderChips() {
-        const chips = root.querySelector('[data-chips]');
-        const all = `<button data-day="all" class="rounded-full px-3 py-1 text-xs font-medium transition ${selected === 'all' ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">Все дни</button>`;
-        const items = days.filter(d => d.points.some(hasCoords)).map(d => {
-            const active = selected === String(d.dayNumber);
-            const style = active ? `style="background:${colorOf(d)};color:#fff"` : '';
-            return `<button data-day="${d.dayNumber}" ${style} class="rounded-full px-3 py-1 text-xs font-medium transition ${active ? '' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">День ${d.dayNumber}</button>`;
-        }).join('');
-        chips.innerHTML = all + items;
+    function fallback(message){epoch++;cleanMap();mode='local';render(message);}
+    async function provider(){
+        if(mode==='loading'||!model().markers.length)return;
+        mode='loading';const token=++epoch;render('Загружается карта 2ГИС после явного выбора.');
+        try{
+            const config=await get('/api/v1/config',{auth:false,retry:false});
+            if(!alive()||token!==epoch)return;
+            key=config?.mapApiKey;
+            if(!key){fallback('Ключ карты не настроен. Доступна схема без внешних запросов.');return;}
+            api=await loadMapgl();
+            if(!alive()||token!==epoch)return;
+            mode='provider';render();drawProvider();
+        }catch(e){if(alive()&&token===epoch)fallback('Карта недоступна. Схема сохранена.');}
     }
-
-    function clearObjects() {
-        closePopup();
-        objects.forEach(o => { try { o.destroy(); } catch (e) { /* уже разрушен */ } });
-        objects = [];
+    function redraw(){
+        cleanMap();render();
+        if(mode==='provider'){try{drawProvider();}catch(_){fallback('Карта недоступна. Схема сохранена.');}}
     }
-
-    // Стиль отрезка зависит от вида транспорта на этом участке:
-    // пешком и велосипед — тонкий пунктир, остальной транспорт — сплошная линия потолще
-    function legStyle(leg) {
-        const mode = leg && leg.mode ? leg.mode : 'OTHER';
-        const light = mode === 'WALK' || mode === 'BIKE';
-        return {width: light ? 2 : 3.5, style: light ? 'dash' : 'solid'};
-    }
-
-    function draw() {
-        clearObjects();
-        const bounds = [];
-        days.forEach(day => {
-            if (selected !== 'all' && selected !== String(day.dayNumber)) return;
-            const color = colorOf(day);
-            const points = day.points.filter(hasCoords);
-            points.forEach(point => {
-                // координаты маркера — [долгота, широта]
-                const pos = [Number(point.longitude), Number(point.latitude)];
-                bounds.push(pos);
-                const time = point.startTime ? (point.endTime ? `${point.startTime} - ${point.endTime}` : point.startTime) : '';
-                const label = time ? `${point.name} — ${time}` : point.name;
-                const marker = new mapgl.Marker(map, {
-                    coordinates: pos,
-                    icon: iconDataUri(color, point.orderIndex),
-                    label: {text: label}
-                });
-                // клик по маркеру — карточка точки (если API поддерживает события)
-                if (typeof marker.on === 'function') {
-                    marker.on('click', () => showPointPopup(point, pos));
-                }
-                objects.push(marker);
-            });
-            // отрезки между соседними точками — с учётом транспорта на участке
-            for (let i = 1; i < points.length; i++) {
-                const style = legStyle(points[i].transportFromPrevious);
-                objects.push(new mapgl.Polyline(map, {
-                    coordinates: [[points[i - 1].longitude, points[i - 1].latitude]
-                        .map(Number), [points[i].longitude, points[i].latitude].map(Number)],
-                    color: color,
-                    width: style.width,
-                    style: style.style
-                }));
-            }
-        });
-        fitBounds(bounds);
-    }
-
-    function fitBounds(bounds) {
-        if (!bounds.length) { if (center) map.setCenter(center, 12); return; }
-        let minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
-        bounds.forEach(([lng, lat]) => {
-            if (lng < minLng) minLng = lng;
-            if (lat < minLat) minLat = lat;
-            if (lng > maxLng) maxLng = lng;
-            if (lat > maxLat) maxLat = lat;
-        });
-        if (maxLng - minLng < 0.004) { minLng -= 0.004; maxLng += 0.004; }
-        if (maxLat - minLat < 0.004) { minLat -= 0.004; maxLat += 0.004; }
-        const sw = [minLng, minLat], ne = [maxLng, maxLat];
-        const opts = {duration: 0};
-        try { map.fitBounds([sw, ne], opts); }
-        catch (e) {
-            try { map.fitBounds({southWest: sw, northEast: ne}, opts); }
-            catch (e2) {
-                const span = Math.max(maxLng - minLng, maxLat - minLat, 0.01);
-                const zoom = Math.max(4, Math.min(16, Math.floor(Math.log2(360 / span)) - 1));
-                map.setCenter([(minLng + maxLng) / 2, (minLat + maxLat) / 2], zoom);
-            }
-        }
-    }
-
-    function destroyMap() {
-        closePopup();
-        clearObjects();
-        if (map) { try { map.destroy(); } catch (e) { /* уже разрушена */ } map = null; }
-    }
-
-    function showNoKey() {
-        root.innerHTML = `<div class="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm"><h2 class="text-lg font-bold mb-2"><i class="fa-solid fa-map-location-dot text-brand-600"></i> Карта</h2><div class="rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800"><i class="fa-solid fa-triangle-exclamation mr-1"></i> Карта недоступна: не задан <code>DGIS_API_KEY</code>.</div></div>`;
-    }
-    function showOffline() {
-        root.innerHTML = `<div class="rounded-2xl border border-slate-100 bg-white p-4 text-sm text-slate-500 shadow-sm"><i class="fa-solid fa-wifi mr-1"></i> Карта недоступна без интернета.</div>`;
-    }
-
-    function build() {
-        destroyMap();
-        root.innerHTML = `<div class="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm"><div class="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 class="text-lg font-bold"><i class="fa-solid fa-map-location-dot text-brand-600"></i> Карта</h2><div data-chips class="flex flex-wrap gap-1.5"></div></div><div data-map style="height: 340px; border-radius: 12px; overflow: hidden"></div></div>`;
-        const container = root.querySelector('[data-map]');
-        map = new mapgl.Map(container, center || [49.108795, 55.796289], 12);
-        // клик по свободному месту карты закрывает открытую карточку
-        if (typeof map.on === 'function') {
-            map.on('click', closePopup);
-        }
-        root.querySelector('[data-chips]').addEventListener('click', e => {
-            const b = e.target.closest('[data-day]');
-            if (b) { selected = b.dataset.day; renderChips(); draw(); }
-        });
-    }
-
-    async function update(newDays) {
-        days = newDays || [];
-        if (!days.some(d => d.points.some(hasCoords))) {
-            destroyMap();
-            root.innerHTML = '';
-            return;
-        }
-        if (loadFailed) { showOffline(); return; }
-        try { await loadMapgl(); }
-        catch (e) { if (e.message === 'NO_API_KEY') showNoKey(); else showOffline(); return; }
-        if (!map || !root.querySelector('[data-map]')) build();
-        if (selected !== 'all' && !days.some(d => String(d.dayNumber) === selected)) selected = 'all';
-        renderChips(); draw();
-    }
-    return {update};
+    root.onclick=e=>{
+        const el=e.target.closest('[data-map-act],[data-map-day],[data-map-point]');if(!el)return;
+        if(el.dataset.mapAct==='provider')provider();
+        else if(el.dataset.mapAct==='local')fallback('');
+        else if(el.dataset.mapAct==='day-all'||el.dataset.mapDay){selected=el.dataset.mapDay||'all';chosen=null;redraw();}
+        else if(el.dataset.mapPoint){const m=model();detail([...m.markers,...m.missing].find(p=>p.key===el.dataset.mapPoint));}
+    };
+    root.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('g[data-map-point]')){e.preventDefault();const m=model();detail([...m.markers,...m.missing].find(p=>p.key===e.target.dataset.mapPoint));}});
+    return {update(newDays){if(!alive())return;const next=JSON.stringify(newDays||[]);if(next===fingerprint)return;fingerprint=next;days=newDays||[];if(selected!=='all'&&!days.some(d=>String(d.dayNumber)===String(selected)))selected='all';if(mode==='loading'||mode==='provider'){fallback('Маршрут обновлён. Открой карту заново при необходимости.');return;}redraw();},destroy:dispose};
 }

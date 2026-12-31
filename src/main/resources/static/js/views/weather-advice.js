@@ -1,5 +1,5 @@
 import {ApiError, get, post} from '../api.js';
-import {CLS, esc, formatDate, toast} from '../ui.js';
+import {CLS, esc, formatDate, toast, confirmDialog} from '../ui.js';
 
 const VERDICTS = {
     OK: {label: 'Хорошо', cls: 'bg-emerald-100 text-emerald-700', icon: 'fa-circle-check'},
@@ -81,22 +81,25 @@ export function initWeatherAdvice(container, ctx) {
     }
 
     async function generate() {
+        if(loading || !ctx.owner || !ctx.editable) return;
         loading = true;
+        if(!await confirmDialog('Спросить ИИ о погоде? Используется квота погодных советов. Маршрут не изменится.',{confirmText:'Спросить'})){loading=false;return;}
+        if(!root.isConnected||!ctx.editable){loading=false;return;}
         renderLoading('Нейросеть сверяет план с прогнозом');
         try {
-            advice = await post(`/api/v1/trips/${ctx.id}/weather-advice`);
+            advice = await post(`/api/v1/trips/${ctx.id}/weather-advice`,undefined,{retry:false});
             render();
             toast('Совет по погоде готов', 'success');
         } catch (err) {
             if (err instanceof ApiError) {
                 toast(err.message, 'error');
-                advice = null;
                 render();
             } else {
                 throw err;
             }
         } finally {
             loading = false;
+            if(root.isConnected)render();
         }
     }
 
