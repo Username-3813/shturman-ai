@@ -1,0 +1,182 @@
+[
+  {
+    "city": "spb",
+    "src": "/art/spb-1.webp",
+    "small": "/art/spb-1-small.webp",
+    "description": "Нева и разведённые мосты",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "spb",
+    "src": "/art/spb-2.webp",
+    "small": "/art/spb-2-small.webp",
+    "description": "Исаакиевский собор весной",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "kazan",
+    "src": "/art/kazan-1.webp",
+    "small": "/art/kazan-1-small.webp",
+    "description": "Казанский Кремль",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "kazan",
+    "src": "/art/kazan-2.webp",
+    "small": "/art/kazan-2-small.webp",
+    "description": "Старо-Татарская слобода",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "sochi",
+    "src": "/art/sochi-1.webp",
+    "small": "/art/sochi-1-small.webp",
+    "description": "Морской вокзал на закате",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "sochi",
+    "src": "/art/sochi-2.webp",
+    "small": "/art/sochi-2-small.webp",
+    "description": "Побережье Чёрного моря",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "samara",
+    "src": "/art/samara-1.webp",
+    "small": "/art/samara-1-small.webp",
+    "description": "Волга и Ладья",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "samara",
+    "src": "/art/samara-2.webp",
+    "small": "/art/samara-2-small.webp",
+    "description": "Исторические улицы Самары",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "moscow",
+    "src": "/art/moscow-1.webp",
+    "small": "/art/moscow-1-small.webp",
+    "description": "Кремль над Москвой-рекой",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "moscow",
+    "src": "/art/moscow-2.webp",
+    "small": "/art/moscow-2-small.webp",
+    "description": "Зарядье и Москва-река",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "nizhny",
+    "src": "/art/nizhny-1.webp",
+    "small": "/art/nizhny-1-small.webp",
+    "description": "Кремль и Чкаловская лестница",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "nizhny",
+    "src": "/art/nizhny-2.webp",
+    "small": "/art/nizhny-2-small.webp",
+    "description": "Стрелка Оки и Волги",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "kaliningrad",
+    "src": "/art/kaliningrad-1.webp",
+    "small": "/art/kaliningrad-1-small.webp",
+    "description": "Кафедральный собор на острове Канта",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "kaliningrad",
+    "src": "/art/kaliningrad-2.webp",
+    "small": "/art/kaliningrad-2-small.webp",
+    "description": "Рыбная деревня",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "ekaterinburg",
+    "src": "/art/ekaterinburg-1.webp",
+    "small": "/art/ekaterinburg-1-small.webp",
+    "description": "Городской пруд и Плотинка",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "ekaterinburg",
+    "src": "/art/ekaterinburg-2.webp",
+    "small": "/art/ekaterinburg-2-small.webp",
+    "description": "Дом Севастьянова",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "vladivostok",
+    "src": "/art/vladivostok-1.webp",
+    "small": "/art/vladivostok-1-small.webp",
+    "description": "Золотой мост",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "vladivostok",
+    "src": "/art/vladivostok-2.webp",
+    "small": "/art/vladivostok-2-small.webp",
+    "description": "Бухта Золотой Рог",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "yaroslavl",
+    "src": "/art/yaroslavl-1.webp",
+    "small": "/art/yaroslavl-1-small.webp",
+    "description": "Волжская набережная",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  },
+  {
+    "city": "yaroslavl",
+    "src": "/art/yaroslavl-2.webp",
+    "small": "/art/yaroslavl-2-small.webp",
+    "description": "Церковь Ильи Пророка",
+    "kind": "AI_ART",
+    "width": 1672,
+    "height": 941
+  }
+]

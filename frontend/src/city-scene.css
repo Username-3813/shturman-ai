@@ -1,0 +1,56 @@
+.home,.workspace,.account{position:relative;isolation:isolate}
+.city-scene{position:relative;background:transparent;color:#fff}
+.city-backdrop{position:fixed;inset:0;width:100%;height:100%;z-index:-1;overflow:hidden;pointer-events:none;background:linear-gradient(145deg,#102a49,#0b5356)}
+.city-backdrop .scene-image,.city-backdrop .scene-shade{position:absolute;inset:0;pointer-events:none}
+.scene-image picture,.scene-image img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 48%}
+.scene-image{opacity:1}.scene-image.scene-current{opacity:0;transition:opacity .85s ease-out}.scene-image.scene-current.ready{opacity:1}
+.city-backdrop .scene-shade{background:linear-gradient(95deg,#071426bd,#07142631 69%,#07142654),linear-gradient(0deg,#07142668,transparent 55%)}
+.city-scene .scene-content{position:relative;z-index:0}
+.scene-toolbar{position:absolute;bottom:8px;right:13px;left:13px;z-index:1;display:flex;align-items:flex-end;justify-content:space-between;gap:8px;color:white;font-size:11px}
+.scene-place{padding:5px 9px!important;background:#071426ad!important;border-radius:8px;text-align:left;display:block!important;line-height:1.35;max-width:70%}
+.scene-place small{font-size:9px;color:#d4e5e9;white-space:normal}
+.scene-controls{display:flex;align-items:center;background:#071426ad;border-radius:9px;padding:2px;gap:2px}
+.scene-controls button{padding:5px;border-radius:6px;color:white}
+.shturman-brand{display:inline-flex;gap:9px;align-items:center;white-space:nowrap;line-height:1.02}
+.shturman-brand img{display:block;flex:none}
+.brand-wordmark{display:block;text-align:left;font-weight:850;letter-spacing:-.045em}
+.brand-wordmark b{color:#14b8a6;letter-spacing:-.035em;font-weight:900}
+.home-header .brand-wordmark b,.home-footer .brand-wordmark b{color:#54f2d5}
+.brand-wordmark small{font-size:8px;letter-spacing:.13em;font-weight:800;margin-top:4px;opacity:.8}
+.home .home-hero.city-scene{background:transparent;padding:112px 5% 85px;text-align:center;border-radius:0;min-height:min(100svh,780px)}
+.home-backdrop .scene-shade{background:linear-gradient(180deg,#071426a3,#07142635 39%,#07142665)}
+.home-hero .scene-content>p{max-width:760px;font-size:clamp(16px,1.5vw,19px);line-height:1.6;margin:18px auto 28px}
+.home-hero .scene-content>h1{font-size:clamp(38px,5.1vw,76px)}
+.home-city-choose{display:flex;align-items:center;justify-content:center;gap:9px;font-size:12px;margin:0 auto 15px;color:#fff}
+.home-city-choose select{appearance:auto;padding:7px 10px;border:1px solid #ffffff80;border-radius:9px;background:#0b1f3abf;color:white;font:inherit;max-width:240px}
+.home .guide-links{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:16px 0}
+.guide-links a{display:block;text-align:left;padding:0;overflow:hidden;border:1px solid var(--line);background:var(--surface);border-radius:16px;font-size:14px}
+.guide-links img{display:block;width:100%;aspect-ratio:1.8;object-fit:cover}.guide-links span{display:block;padding:13px;line-height:1.45}
+.home .home-header .brand-wordmark small{color:white}
+.workspace .workspace-heading.city-scene,.account .personal-hero.city-scene{display:block;min-height:180px;padding:25px 28px 60px;border-radius:20px;margin-bottom:18px;background:transparent}
+.workspace-heading .scene-content,.personal-hero .scene-content{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.workspace .workspace-heading.city-scene .eyebrow,.workspace .workspace-heading.city-scene p{color:#c4f4e9}
+.workspace .workspace-heading.city-scene .workspace-hero-info>span,.workspace .workspace-heading.city-scene .outline-action{color:var(--ink)}
+.account .auth-visual.city-scene{display:block;background:transparent;padding-bottom:66px}
+.auth-visual.city-scene .scene-content{height:100%;display:flex;align-items:flex-end}
+@media(max-width:850px){.home .guide-links{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.home .home-hero.city-scene{padding:95px 4% 75px}.shturman-brand img{width:29px;height:29px}.brand-wordmark small{font-size:6px;letter-spacing:.06em}.workspace-heading .scene-content,.personal-hero .scene-content{align-items:flex-start;flex-direction:column}.workspace .workspace-heading.city-scene,.account .personal-hero.city-scene{padding:18px 17px 58px}.scene-toolbar{font-size:10px}.scene-place{max-width:68%}}
+@media(prefers-reduced-motion:reduce){.scene-image.scene-current{transition:none}}
+.home-footer .shturman-brand span,.account-footer .shturman-brand span{margin-left:0}.home-footer .brand-wordmark,.account-footer .brand-wordmark{color:inherit;font-weight:850;font-size:20px;opacity:1}.home-footer .brand-wordmark b{color:#14b8a6}.home-footer .brand-wordmark small,.account-footer .brand-wordmark small{font-size:8px}.home-backdrop .scene-image img{object-position:center center}
+ /* Full-screen painting persists as the page scrolls; only content surfaces are frosted. */
+.home article{background:color-mix(in srgb,var(--surface) 91%,transparent);backdrop-filter:blur(8px);border:1px solid #ffffff3b;border-radius:23px;margin:20px auto;padding:24px}
+.home .home-footer,.account .account-footer{background:color-mix(in srgb,var(--surface) 90%,transparent);backdrop-filter:blur(10px)}
+.home .home-footer span{color:var(--ink)}.home .home-footer .brand-wordmark b{color:#14b8a6}
+.workspace .workspace-card,.account .account-card,.account .personal-trip,.account .account-empty{background:color-mix(in srgb,var(--surface) 91%,transparent);backdrop-filter:blur(7px);box-shadow:0 6px 24px #07142622}
+.workspace .workspace-header,.account .account-header{background:color-mix(in srgb,var(--surface) 95%,transparent);backdrop-filter:blur(12px)}
+.workspace .workspace-heading.city-scene,.account .personal-hero.city-scene{text-shadow:0 2px 8px #071426aa;border:0;min-height:180px}
+.workspace .workspace-hero-info>span,.workspace .outline-action,.account .personal-hero .account-primary,.account .status-chip{text-shadow:none}
+.workspace .workspace-note{background:color-mix(in srgb,var(--surface) 94%,transparent)}
+.account .account-content>.back-link,.account .account-content>.account-section-title,.account .account-content>p:not(.account-error){color:white;background:#071426a6;padding:10px 12px;border-radius:10px;text-shadow:0 1px 5px #07142655}
+.account .account-content>.account-section-title small{color:#d5f7ef}
+.account .auth-page{background:transparent;border-color:#ffffff30;backdrop-filter:none}
+.account .auth-card{background:color-mix(in srgb,var(--surface) 95%,transparent);backdrop-filter:blur(9px)}
+.workspace .workspace-loading{color:#fff;background:#07142690;padding:7px;border-radius:8px}
+.workspace .map-canvas{background:var(--map-bg)}
+.home .home-hero h1,.home .hero-eyebrow,.home .home-hero .scene-content>p{text-shadow:0 2px 12px #07142691}
+@media(max-width:700px){.home article{padding:16px;border-radius:18px}.home .home-hero.city-scene{min-height:100svh}.city-backdrop .scene-image img{object-position:58% center}.account .auth-page{background:#07142635}.account .auth-card{border-radius:0 0 23px 23px}}

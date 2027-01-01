@@ -1,0 +1,31 @@
+import {lazy,Suspense,useEffect,useState,type ComponentType} from "react";
+import {createRoot} from "react-dom/client";
+import Home from "./home-page";
+import "@fontsource-variable/manrope";
+import "./style.css";
+import {Brand,CityScene,VisualCityProvider} from "./city-scene";
+
+// Only approved modules are tracked at each checkpoint. Local draft modules still
+// resolve in the worktree without making an unapproved screen part of UI-01.
+type CommonProps={night:boolean;onTheme:()=>void;onHome:()=>void};
+type DemoProps=CommonProps&{initial:string|null};
+type AccountProps=CommonProps&{path:string;initialMessage:string;initialCity:string|null;clearMessage:()=>void};
+const demoLoader=import.meta.glob<{default:ComponentType<DemoProps>}>("./*workspace.tsx")["./demo-workspace.tsx"];
+const accountLoader=import.meta.glob<{default:ComponentType<AccountProps>}>("./account*.tsx")["./account.tsx"];
+const DemoWorkspace=demoLoader?lazy(demoLoader):null;
+const AccountArea=accountLoader?lazy(accountLoader):null;
+
+function PendingRoute({night,loading=false}:{night:boolean;loading?:boolean}){
+ return <main className={"home "+(night?"night":"")}><header className="home-header"><a className="logo" href="/#/" aria-label="Штурман AI, главная"><Brand/></a></header><CityScene className="home-hero"><h1 style={{fontSize:"clamp(28px,4vw,48px)"}}>{loading?"Открываем экран…":"Экран ещё не утверждён"}</h1>{!loading&&<><p>Этот раздел появится после отдельного согласования интерфейса.</p><a className="demo" href="/#/">Вернуться на главную</a></>}</CityScene></main>;
+}
+
+function route(){const pending=location.pathname!=="/"&&location.pathname!=="/index.html";const match=location.hash.match(/^#\/demo(?:\/([a-z]+))?$/);const account=location.hash.match(/^#(\/(?:login|register|profile|trips(?:\/\d+)?|prepare(?:\/[0-9a-f-]{36})?))$/i);return match?{demo:true,id:match[1]||null,account:null,pending}:{demo:false,id:null,account:account?.[1]||null,pending};}
+function App(){
+  const [initialMessage,setInitialMessage]=useState("");const [visualCity,setVisualCity]=useState<string|null>(null);const [planCity,setPlanCity]=useState<string|null>(null);
+  const [page,setPage]=useState(route),[theme,setTheme]=useState<string|null>(()=>{try{return localStorage.getItem("shturman-ui-theme");}catch{return null;}});
+  useEffect(()=>{const change=()=>{const r=route();setPage(r);if(r.demo||!r.account){setInitialMessage("");setPlanCity(null);}if(location.hash.startsWith("#/"))window.scrollTo(0,0);};window.addEventListener("hashchange",change);return()=>window.removeEventListener("hashchange",change);},[]);
+  const night=theme?theme==="dark":page.demo;
+  const toggle=()=>{const t=night?"light":"dark";setTheme(t);try{localStorage.setItem("shturman-ui-theme",t);}catch{}};
+  return <VisualCityProvider value={{city:visualCity,choose:setVisualCity}}><Suspense fallback={<PendingRoute night={night} loading/>}>{page.pending?<PendingRoute night={night}/>:page.demo?(DemoWorkspace?<DemoWorkspace key={page.id||"catalog"} initial={page.id} onHome={()=>{location.hash="#/";}} night={night} onTheme={toggle}/>:<PendingRoute night={night}/>):page.account?(AccountArea?<AccountArea path={page.account} night={night} onTheme={toggle} initialMessage={initialMessage} initialCity={planCity} clearMessage={()=>{setInitialMessage("");setPlanCity(null);}} onHome={()=>{location.hash="#/";}}/>:<PendingRoute night={night}/>):<Home night={night} onTheme={toggle} city={visualCity} chooseCity={setVisualCity} onPlan={(text,selectedCity)=>{setInitialMessage(text);setPlanCity(selectedCity||visualCity);if(selectedCity)setVisualCity(selectedCity);location.hash="#/prepare";}}/>}</Suspense></VisualCityProvider>;
+}
+createRoot(document.getElementById("root")!).render(<App/>);
