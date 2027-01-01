@@ -34,7 +34,7 @@ test('explicit storage consent, separate AI toggle, valid revisions and uncertai
 
 import {readFileSync} from 'node:fs';
 test('favorites are in the personal cabinet only, not duplicated in global headers',()=>{
- for(const page of ['home-page','traveler-profile-page','limits-page','trips-page','profile-page','favorite-routes','public-route-catalog','public-route-detail','login-page','registration-page','password-recovery-page']){
+ for(const page of ['home-page','traveler-profile-page','limits-page','trips-page','preparation-page','profile-page','favorite-routes','public-route-catalog','public-route-detail','login-page','registration-page','password-recovery-page']){
    const source=readFileSync(new URL('../src/'+page+'.tsx',import.meta.url),'utf8');
    const header=source.match(/<header className="home-header"[\s\S]*?<\/header>/)?.[0];
    assert.ok(header,page+' header');assert.doesNotMatch(header,/>Избранное<|href="#\/favorites"/,page);
