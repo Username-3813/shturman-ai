@@ -29,7 +29,7 @@ test('unified personal cabinet links only implemented user sections',()=>{
  const profile=accountNavigation('profile'),favorites=accountNavigation('favorites');
  assert.equal(profile.filter(s=>s.active).length,1);assert.equal(profile.find(s=>s.active).link,'#/profile');
  assert.equal(favorites.find(s=>s.active).link,'#/favorites');
- assert.deepEqual(profile.filter(s=>s.link).map(s=>s.id),['profile','favorites']);
+ assert.deepEqual(profile.filter(s=>s.link).map(s=>s.id),['profile','favorites','preferences']);
  assert.equal(profile.filter(s=>!s.ready).every(s=>s.link===null),true);
  assert.equal(new Set(profile.map(s=>s.id)).size,profile.length);
 });

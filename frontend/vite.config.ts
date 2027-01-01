@@ -8,6 +8,7 @@ const detailPreview=process.env.SHTURMAN_DETAIL_PREVIEW==="1";
 const registrationPreview=process.env.SHTURMAN_REGISTRATION_PREVIEW==="1";
 const recoveryPreview=process.env.SHTURMAN_RECOVERY_PREVIEW==="1";
 const profilePreview=process.env.SHTURMAN_PROFILE_PREVIEW==="1";
-const backend=profilePreview?18096:recoveryPreview?18094:registrationPreview?18092:detailPreview?18090:catalogPreview?18088:accountPreview?18086:18084,port=profilePreview?18097:recoveryPreview?18095:registrationPreview?18093:detailPreview?18091:catalogPreview?18089:accountPreview?18087:18085;
+const travelerPreview=process.env.SHTURMAN_TRAVELER_PREVIEW==="1";
+const backend=travelerPreview?18098:profilePreview?18096:recoveryPreview?18094:registrationPreview?18092:detailPreview?18090:catalogPreview?18088:accountPreview?18086:18084,port=travelerPreview?18099:profilePreview?18097:recoveryPreview?18095:registrationPreview?18093:detailPreview?18091:catalogPreview?18089:accountPreview?18087:18085;
 const proxy=Object.fromEntries(paths.map(path=>[path,{target:"http://127.0.0.1:"+backend,changeOrigin:false}]));
 export default defineConfig({server:{host:"127.0.0.1",port,strictPort:true,proxy},preview:{host:"127.0.0.1",port,strictPort:true,proxy}});

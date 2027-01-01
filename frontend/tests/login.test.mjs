@@ -8,7 +8,7 @@ test('login validates actual request limits without truncating or trimming the p
  for(const args of [['wrong','x'],['a@b',' '],['a@b','x'.repeat(201)],['a'.repeat(254)+'@b','x']])assert.throws(()=>loginBody(...args));
 });
 test('only known internal application destinations are accepted',()=>{
- for(const route of ['/favorites','/trips','/trips/10','/profile','/prepare','/verify-email','/routes/'+id,'/prepare/'+id])assert.equal(safeReturnPath(route),route);
+ for(const route of ['/favorites','/trips','/trips/10','/profile','/preferences','/prepare','/verify-email','/routes/'+id,'/prepare/'+id])assert.equal(safeReturnPath(route),route);
  for(const route of ['//evil.example','https://evil.example','/routes/../login','/trips?x=3','/trips/0','/trips/-1','/login','/favorites#foo','/\\evil.example','/routes/'+id+'/extra',null])assert.equal(safeReturnPath(route),null);
 });
 test('login failures avoid account enumeration and uncertain mutations require an explicit session check',()=>{
