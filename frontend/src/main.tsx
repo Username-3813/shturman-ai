@@ -3,7 +3,7 @@ import {createRoot} from "react-dom/client";
 import Home from "./home-page";
 import "@fontsource-variable/manrope";
 import "./style.css";
-import {Brand,CityScene,VisualCityProvider} from "./city-scene";
+import {Brand,CityScene,VisualCityProvider,cityId,cities} from "./city-scene";
 
 // Only approved modules are tracked at each checkpoint. Local draft modules still
 // resolve in the worktree without making an unapproved screen part of UI-01.
@@ -20,8 +20,9 @@ function PendingRoute({night,loading=false}:{night:boolean;loading?:boolean}){
 }
 
 function route(){const pending=location.pathname!=="/"&&location.pathname!=="/index.html";const match=location.hash.match(/^#\/demo(?:\/([a-z]+))?$/);const account=location.hash.match(/^#(\/(?:login|register|profile|trips(?:\/\d+)?|prepare(?:\/[0-9a-f-]{36})?))$/i);return match?{demo:true,id:match[1]||null,account:null,pending}:{demo:false,id:null,account:account?.[1]||null,pending};}
+function seededCity(){const id=cityId(new URLSearchParams(location.search).get('city'));return cities.find(c=>c.id===id)?.name||null;}
 function App(){
-  const [initialMessage,setInitialMessage]=useState("");const [visualCity,setVisualCity]=useState<string|null>(null);const [planCity,setPlanCity]=useState<string|null>(null);
+  const [initialMessage,setInitialMessage]=useState("");const [visualCity,setVisualCity]=useState<string|null>(seededCity);const [planCity,setPlanCity]=useState<string|null>(seededCity);
   const [page,setPage]=useState(route),[theme,setTheme]=useState<string|null>(()=>{try{return localStorage.getItem("shturman-ui-theme");}catch{return null;}});
   useEffect(()=>{const change=()=>{const r=route();setPage(r);if(r.demo||!r.account){setInitialMessage("");setPlanCity(null);}if(location.hash.startsWith("#/"))window.scrollTo(0,0);};window.addEventListener("hashchange",change);return()=>window.removeEventListener("hashchange",change);},[]);
   const night=theme?theme==="dark":page.demo;

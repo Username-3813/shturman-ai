@@ -8,10 +8,12 @@
  menu.addEventListener('click',()=>{if(nav.classList.contains('open'))close();else{nav.classList.add('open');menu.setAttribute('aria-expanded','true');menu.setAttribute('aria-label','Закрыть меню');menu.textContent='×'}});
  nav.addEventListener('click',close);document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});
  const search=document.querySelector('#guide-search'),clear=document.querySelector('[data-clear-search]'),filters=[...document.querySelectorAll('[data-filter]')],cards=[...document.querySelectorAll('[data-guide-card]')],count=document.querySelector('[data-result]'),empty=document.querySelector('.catalog-empty');
+ if(search){
  document.querySelector('.catalog-search').hidden=false;document.querySelector('.catalog-filters').hidden=false;
  let filter='Все';const normalize=v=>v.toLocaleLowerCase('ru-RU').replaceAll('ё','е').trim();
  const sync=()=>{let n=0;const q=normalize(search.value);for(const card of cards){const matches=(!q||normalize(card.dataset.terms).includes(q))&&(filter==='Все'||card.dataset.tags.split('|').includes(filter));card.hidden=!matches;if(matches)n++}count.textContent=n+' из '+cards.length+' городов';empty.hidden=n!==0;clear.hidden=!q;for(const b of filters)b.setAttribute('aria-pressed',String(b.dataset.filter===filter))};
  search.addEventListener('input',sync);clear.addEventListener('click',()=>{search.value='';sync();search.focus()});for(const b of filters)b.addEventListener('click',()=>{filter=b.dataset.filter;sync()});document.querySelector('[data-reset]').addEventListener('click',()=>{search.value='';filter='Все';sync();search.focus()});
+ }
  const gallery=document.querySelector('.catalog-backdrop'),controls=document.querySelector('.art-buttons'),label=document.querySelector('[data-art-label]'),slideCount=document.querySelector('[data-art-count]');
  const frames=JSON.parse(gallery.dataset.gallery);if(frames.length<2)return;const reduced=matchMedia('(prefers-reduced-motion: reduce)');let paused=reduced.matches,index=0,busy=false,timer;
  const pause=controls.querySelector('[data-pause]');const update=()=>{pause.textContent=paused?'▶':'Ⅱ';pause.setAttribute('aria-label',paused?'Возобновить смену картин':'Остановить смену картин')};
