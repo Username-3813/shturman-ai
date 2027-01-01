@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 const paths=["/api/v1/demo","/api/v1/auth","/api/v1/users/me","/api/v1/limits","/api/v1/trips","/api/v1/trip-preparations","/api/v1/public-routes"];
 const accountPreview=process.env.SHTURMAN_ACCOUNT_PREVIEW==="1";
 const catalogPreview=process.env.SHTURMAN_CATALOG_PREVIEW==="1";
-const backend=catalogPreview?18088:accountPreview?18086:18084,port=catalogPreview?18089:accountPreview?18087:18085;
+const detailPreview=process.env.SHTURMAN_DETAIL_PREVIEW==="1";
+const backend=detailPreview?18090:catalogPreview?18088:accountPreview?18086:18084,port=detailPreview?18091:catalogPreview?18089:accountPreview?18087:18085;
 const proxy=Object.fromEntries(paths.map(path=>[path,{target:"http://127.0.0.1:"+backend,changeOrigin:false}]));
 export default defineConfig({server:{host:"127.0.0.1",port,strictPort:true,proxy},preview:{host:"127.0.0.1",port,strictPort:true,proxy}});
