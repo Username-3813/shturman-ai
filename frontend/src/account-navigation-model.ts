@@ -1,6 +1,6 @@
 export const accountSections = [
   {id:"profile",label:"Профиль",href:"#/profile",ready:true},
-  {id:"trips",label:"Мои поездки",href:"#/trips",ready:false},
+  {id:"trips",label:"Мои поездки",href:"#/trips",ready:true},
   {id:"favorites",label:"Избранное",href:"#/favorites",ready:true},
   {id:"preferences",label:"Предпочтения и память ИИ",href:"#/preferences",ready:true},
   {id:"limits",label:"Мои лимиты",href:"#/limits",ready:true},
