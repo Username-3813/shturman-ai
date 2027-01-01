@@ -3,7 +3,7 @@ export const accountSections = [
   {id:"trips",label:"Мои поездки",href:"#/trips",ready:false},
   {id:"favorites",label:"Избранное",href:"#/favorites",ready:true},
   {id:"preferences",label:"Предпочтения и память ИИ",href:"#/preferences",ready:true},
-  {id:"limits",label:"Мои лимиты",href:"#/limits",ready:false},
+  {id:"limits",label:"Мои лимиты",href:"#/limits",ready:true},
   {id:"notifications",label:"Уведомления",href:"#/notifications",ready:false},
 ] as const;
 export type AccountSection = typeof accountSections[number]["id"];
