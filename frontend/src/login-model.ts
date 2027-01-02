@@ -3,7 +3,7 @@ export const loginDefaultPath="/trips";
 export function safeReturnPath(value:unknown):string|null{
  if(typeof value!=="string")return null;
  if(["/favorites","/trips","/profile","/preferences","/limits","/prepare","/verify-email"].includes(value))return value;
- if(/^\/trips\/[1-9]\d{0,18}$/.test(value))return value;
+ if(/^\/trips\/[1-9]\d{0,18}(?:\/overview)?$/.test(value))return value;
  if(value.startsWith("/routes/")&&routeUuid.test(value.slice(8)))return value;
  if(value.startsWith("/prepare/")&&routeUuid.test(value.slice(9)))return value;
  return null;

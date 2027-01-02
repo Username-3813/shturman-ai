@@ -1,7 +1,7 @@
 export const tripStatuses={DRAFT:"Черновик",PLANNING:"Планируется",READY:"Готова",ACTIVE:"В путешествии",COMPLETED:"Завершена",CANCELED:"Отменена",ARCHIVED:"В архиве"} as const;
 export type TripStatus=keyof typeof tripStatuses;
 export type TripRole="OWNER"|"PARTICIPANT";
-export type Trip={id:number;title:string;city:string;cityTimezone:string;startDate:string;endDate:string;budget:number;currency:string;peopleCount:number;adultsCount:number;childrenCount:number;pace:string;transportPreference:string|null;budgetState:string|null;interests:string[];status:TripStatus;myRole:TripRole|null;createdAt:string;updatedAt:string;version:number;arrivalTime:string|null;departureTime:string|null;maxDailyWalkingKm:number;restDays:string[]};
+export type Trip={id:number;title:string;city:string;cityTimezone:string;startDate:string;endDate:string;budget:number;currency:string;peopleCount:number;adultsCount:number;childrenCount:number;pace:string;paceSettings?:string|null;transportPreference:string|null;budgetState:string|null;interests:string[];status:TripStatus;myRole:TripRole|null;createdAt:string;updatedAt:string;version:number;arrivalTime:string|null;departureTime:string|null;maxDailyWalkingKm:number;restDays:string[]};
 export type TripPage={content:Trip[];page:number;size:number;totalElements:number;totalPages:number};
 export const sorts={"createdAt,desc":"Сначала новые","createdAt,asc":"Сначала старые","startDate,asc":"По дате поездки ↑","startDate,desc":"По дате поездки ↓","title,asc":"По названию А–Я","title,desc":"По названию Я–А"} as const;
 export type TripSort=keyof typeof sorts;
@@ -28,7 +28,7 @@ export function tripFrom(v:unknown,allowNullRole=false):Trip{
  const peopleCount=count(x.peopleCount),adultsCount=count(x.adultsCount),childrenCount=count(x.childrenCount);if(!peopleCount||!adultsCount||peopleCount!==adultsCount+childrenCount)throw invalid();
  if(!Array.isArray(x.restDays))throw invalid();
  const interests=stringList(x.interests);
- return {id:tripId(x.id),title:str(x.title),city:str(x.city),cityTimezone:str(x.cityTimezone),startDate,endDate,budget,currency:str(x.currency),peopleCount,adultsCount,childrenCount,pace:str(x.pace),transportPreference:nullable(x.transportPreference),budgetState:nullable(x.budgetState),interests,status:status as TripStatus,myRole:role as TripRole|null,createdAt:stamp(x.createdAt),updatedAt:stamp(x.updatedAt),version:count(x.version),arrivalTime:nullable(x.arrivalTime),departureTime:nullable(x.departureTime),maxDailyWalkingKm:count(x.maxDailyWalkingKm),restDays:x.restDays.map(date)};
+ return {id:tripId(x.id),title:str(x.title),city:str(x.city),cityTimezone:str(x.cityTimezone),startDate,endDate,budget,currency:str(x.currency),peopleCount,adultsCount,childrenCount,pace:str(x.pace),paceSettings:x.paceSettings===undefined?null:nullable(x.paceSettings),transportPreference:nullable(x.transportPreference),budgetState:nullable(x.budgetState),interests,status:status as TripStatus,myRole:role as TripRole|null,createdAt:stamp(x.createdAt),updatedAt:stamp(x.updatedAt),version:count(x.version),arrivalTime:nullable(x.arrivalTime),departureTime:nullable(x.departureTime),maxDailyWalkingKm:count(x.maxDailyWalkingKm),restDays:x.restDays.map(date)};
 }
 export function listPath(page:number,size:number,sort:TripSort){
  count(page);if(!Number.isSafeInteger(size)||size<1||size>100||!Object.hasOwn(sorts,sort))throw Error("Некорректная страница поездок.");
